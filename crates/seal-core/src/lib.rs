@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod atlas;
+pub mod dev;
 pub mod pet;
 pub mod save;
 pub mod shop;
