@@ -6,4 +6,4 @@ license.workspace = true
 
 [dependencies]
 seal-core = { path = "../seal-core" }
-rodio = { version = "0.19", default-features = false, features = ["playback"] }
+rodio = { version = "0.19", default-features = false }
