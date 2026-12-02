@@ -3,6 +3,7 @@ pub mod atlas;
 pub mod pet;
 pub mod save;
 pub mod shop;
+pub mod world;
 
 pub use ai::{AiAction, AmbientState, UtilityAi, WorldHint};
 pub use atlas::{Animator, Atlas, AtlasClip, FrameRect};
