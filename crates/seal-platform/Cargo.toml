@@ -8,3 +8,16 @@ license.workspace = true
 seal-core = { path = "../seal-core" }
 serde.workspace = true
 serde_json.workspace = true
+winit = "0.30"
+windows = { version = "0.54", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Controls",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_System_SystemInformation",
+] }
