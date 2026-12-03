@@ -590,7 +590,7 @@ impl Renderer {
     ) -> Result<Self, String> {
         let physical = window.inner_size();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
+            backends: wgpu::Backends::VULKAN,
             ..Default::default()
         });
         let surface = instance
@@ -637,7 +637,7 @@ impl Renderer {
             present_mode,
             alpha_mode,
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
         };
         surface.configure(&device, &config);
 
@@ -1068,7 +1068,7 @@ fn select_adapter(
     instance: &wgpu::Instance,
     surface: &wgpu::Surface<'_>,
 ) -> Result<wgpu::Adapter, String> {
-    let candidates = instance.enumerate_adapters(wgpu::Backends::all());
+    let candidates = instance.enumerate_adapters(wgpu::Backends::VULKAN);
     let mut best: Option<(u8, wgpu::Adapter)> = None;
     for adapter in candidates {
         let caps = surface.get_capabilities(&adapter);
