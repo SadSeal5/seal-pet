@@ -565,6 +565,12 @@ fn upload_texture(
     }
 }
 
+pub struct UiFrame<'a> {
+    pub textures_delta: &'a egui::TexturesDelta,
+    pub paint_jobs: &'a [egui::ClippedPrimitive],
+    pub screen_descriptor: egui_wgpu::ScreenDescriptor,
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -579,6 +585,7 @@ pub struct Renderer {
     index_capacity: usize,
     bank: SpriteBank,
     batch: QuadBatch,
+    egui_renderer: egui_wgpu::Renderer,
     logical_size: (f32, f32),
 }
 
@@ -793,6 +800,7 @@ impl Renderer {
         });
 
         let bank = SpriteBank::from_assets(&device, &queue, &texture_layout, assets);
+        let egui_renderer = egui_wgpu::Renderer::new(&device, format, None, 1, true);
 
         Ok(Self {
             surface,
@@ -808,6 +816,7 @@ impl Renderer {
             index_capacity,
             bank,
             batch: QuadBatch::new(),
+            egui_renderer,
             logical_size,
         })
     }
@@ -836,6 +845,14 @@ impl Renderer {
     }
 
     pub fn render_world(&mut self, input: &WorldRenderInput<'_>) -> Result<(), wgpu::SurfaceError> {
+        self.render(input, None)
+    }
+
+    pub fn render(
+        &mut self,
+        input: &WorldRenderInput<'_>,
+        ui: Option<UiFrame<'_>>,
+    ) -> Result<(), wgpu::SurfaceError> {
         let frame = self.surface.get_current_texture()?;
         let view = frame
             .texture
@@ -846,7 +863,19 @@ impl Renderer {
                 label: Some("world_render_encoder"),
             });
         self.encode_world(&mut encoder, &view, input);
-        self.queue.submit(Some(encoder.finish()));
+        if let Some(ui_frame) = ui {
+            let callback_cmds = self.encode_ui(&mut encoder, &view, &ui_frame);
+            self.queue.submit(
+                callback_cmds
+                    .into_iter()
+                    .chain(std::iter::once(encoder.finish())),
+            );
+            for id in &ui_frame.textures_delta.free {
+                self.egui_renderer.free_texture(id);
+            }
+        } else {
+            self.queue.submit(Some(encoder.finish()));
+        }
         frame.present();
         Ok(())
     }
@@ -854,6 +883,7 @@ impl Renderer {
     pub fn render_to_png(
         &mut self,
         input: &WorldRenderInput<'_>,
+        ui: Option<UiFrame<'_>>,
         path: &Path,
     ) -> Result<(), String> {
         let width = self.config.width.max(1);
@@ -890,6 +920,11 @@ impl Renderer {
                 label: Some("smoke_dump_encoder"),
             });
         self.encode_world(&mut encoder, &view, input);
+        let callback_cmds = if let Some(ref ui_frame) = ui {
+            self.encode_ui(&mut encoder, &view, ui_frame)
+        } else {
+            Vec::new()
+        };
         encoder.copy_texture_to_buffer(
             wgpu::ImageCopyTexture {
                 texture: &texture,
@@ -911,7 +946,16 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        self.queue.submit(Some(encoder.finish()));
+        self.queue.submit(
+            callback_cmds
+                .into_iter()
+                .chain(std::iter::once(encoder.finish())),
+        );
+        if let Some(ref ui_frame) = ui {
+            for id in &ui_frame.textures_delta.free {
+                self.egui_renderer.free_texture(id);
+            }
+        }
 
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1023,6 +1067,45 @@ impl Renderer {
                 pass.draw_indexed(run.index_start..run.index_start + run.index_count, 0, 0..1);
             }
         }
+    }
+
+    fn encode_ui(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        ui: &UiFrame<'_>,
+    ) -> Vec<wgpu::CommandBuffer> {
+        for (id, image_delta) in &ui.textures_delta.set {
+            self.egui_renderer
+                .update_texture(&self.device, &self.queue, *id, image_delta);
+        }
+        let callback_cmds = self.egui_renderer.update_buffers(
+            &self.device,
+            &self.queue,
+            encoder,
+            ui.paint_jobs,
+            &ui.screen_descriptor,
+        );
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("egui_render_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            let mut pass = pass.forget_lifetime();
+            self.egui_renderer
+                .render(&mut pass, ui.paint_jobs, &ui.screen_descriptor);
+        }
+        callback_cmds
     }
 
     fn ensure_buffers(&mut self) {

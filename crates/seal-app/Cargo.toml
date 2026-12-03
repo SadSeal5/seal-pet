@@ -20,6 +20,11 @@ serde_json.workspace = true
 rand.workspace = true
 winit = "0.30"
 wgpu = "23"
+egui = "0.30"
+egui-wgpu = { version = "0.30", default-features = false }
+egui-winit = { version = "0.30", default-features = false, features = ["links"] }
+tray-icon = "0.19"
+rfd = "0.15"
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }

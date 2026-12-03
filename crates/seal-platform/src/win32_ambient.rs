@@ -31,3 +31,11 @@ pub fn ambient_snapshot() -> AmbientState {
         hour,
     }
 }
+
+pub fn local_time_hms() -> String {
+    let local_time = unsafe { GetLocalTime() };
+    format!(
+        "{:02}:{:02}:{:02}",
+        local_time.wHour, local_time.wMinute, local_time.wSecond
+    )
+}
