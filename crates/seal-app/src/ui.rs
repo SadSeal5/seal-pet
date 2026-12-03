@@ -450,7 +450,7 @@ pub fn seal_visuals() -> Visuals {
     visuals.window_fill = BG_PANEL;
     visuals.extreme_bg_color = SHADOW_RING;
     visuals.faint_bg_color = ROW_HOVER;
-    visuals.window_stroke = Stroke::new(2.0, BORDER_COLOR);
+    visuals.window_stroke = Stroke::new(2.0_f32, BORDER_COLOR);
     visuals.window_rounding = Rounding::ZERO;
     visuals.menu_rounding = Rounding::ZERO;
     visuals.window_shadow = Shadow {
@@ -464,30 +464,30 @@ pub fn seal_visuals() -> Visuals {
 
     visuals.widgets.noninteractive.bg_fill = BG_PANEL;
     visuals.widgets.noninteractive.weak_bg_fill = BG_PANEL;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, TRACK_BORDER);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, FG_TEXT);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, TRACK_BORDER);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, FG_TEXT);
     visuals.widgets.noninteractive.rounding = Rounding::ZERO;
 
     visuals.widgets.inactive.bg_fill = BTN_BG;
     visuals.widgets.inactive.weak_bg_fill = BTN_BG;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(2.0, BORDER_COLOR);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, FG_TEXT);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(2.0_f32, BORDER_COLOR);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, FG_TEXT);
     visuals.widgets.inactive.rounding = Rounding::ZERO;
 
     visuals.widgets.hovered.bg_fill = BTN_HOVER;
     visuals.widgets.hovered.weak_bg_fill = BTN_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(2.0, BORDER_COLOR);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(2.0_f32, BORDER_COLOR);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.hovered.rounding = Rounding::ZERO;
 
     visuals.widgets.active.bg_fill = BTN_HOVER;
     visuals.widgets.active.weak_bg_fill = BTN_HOVER;
-    visuals.widgets.active.bg_stroke = Stroke::new(2.0, FG_TITLE);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.active.bg_stroke = Stroke::new(2.0_f32, FG_TITLE);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.rounding = Rounding::ZERO;
 
     visuals.selection.bg_fill = BTN_BG;
-    visuals.selection.stroke = Stroke::new(1.0, FG_TITLE);
+    visuals.selection.stroke = Stroke::new(1.0_f32, FG_TITLE);
     visuals
 }
 
@@ -525,7 +525,7 @@ fn show_pixel_panel(ui: &mut egui::Ui, margin: Margin, ui_add: impl FnOnce(&mut 
     outer.show(ui, |ui| {
         let inner = Frame::none()
             .fill(BG_PANEL)
-            .stroke(Stroke::new(2.0, BORDER_COLOR))
+            .stroke(Stroke::new(2.0_f32, BORDER_COLOR))
             .rounding(Rounding::ZERO)
             .inner_margin(margin);
         inner.show(ui, ui_add);
@@ -670,6 +670,7 @@ impl UiState {
         std::mem::take(&mut self.pending_actions)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         ctx: &Context,
@@ -731,15 +732,15 @@ impl UiState {
         );
 
         let sleep_label = if pet.sleeping {
-            "☀️  Uyandır"
+            "☀  Uyandır"
         } else {
-            "😴  Uyut"
+            "☾  Uyut"
         };
 
         let groups: [&[(MenuCommand, &str)]; 4] = [
             &[
                 (MenuCommand::Feed, "🐟  Besle"),
-                (MenuCommand::Pet, "❤️  Sev"),
+                (MenuCommand::Pet, "♥  Sev"),
                 (MenuCommand::Wash, "🛁  Yıka"),
                 (MenuCommand::Play, "⚽  Oyna"),
                 (MenuCommand::Friend, "🐧  Arkadaş çağır"),
@@ -748,11 +749,11 @@ impl UiState {
             &[
                 (MenuCommand::Shop, "🛍  Mağaza"),
                 (MenuCommand::GameFish, "🐟  Balık yakala"),
-                (MenuCommand::GameBubble, "🫧  Köpük patlat"),
+                (MenuCommand::GameBubble, "◎  Köpük patlat"),
             ],
             &[
                 (MenuCommand::Stats, "📊  Durum"),
-                (MenuCommand::Settings, "⚙️  Ayarlar"),
+                (MenuCommand::Settings, "⚙  Ayarlar"),
                 (MenuCommand::Dev, "💻  Geliştirici"),
             ],
             &[
@@ -765,6 +766,7 @@ impl UiState {
         let area_resp = Area::new(Id::new("fok_context_menu"))
             .fixed_pos(Pos2::new(px, py))
             .order(Order::Foreground)
+            .fade_in(false)
             .show(ctx, |ui| {
                 show_pixel_panel(ui, Margin::same(4.0), |ui| {
                     ui.set_min_width(132.0);
@@ -787,7 +789,7 @@ impl UiState {
                                 ui.allocate_exact_size(Vec2::new(row_w, 24.0), Sense::click());
                             if resp.hovered() {
                                 ui.painter().rect_filled(rect, Rounding::ZERO, BTN_BG);
-                                let stroke = Stroke::new(2.0, BORDER_COLOR);
+                                let stroke = Stroke::new(2.0_f32, BORDER_COLOR);
                                 let inset = rect.shrink(1.0);
                                 ui.painter()
                                     .line_segment([inset.left_top(), inset.right_top()], stroke);
@@ -843,6 +845,7 @@ impl UiState {
         let area_resp = Area::new(Id::new("fok_stats_panel"))
             .fixed_pos(Pos2::new(px, py))
             .order(Order::Foreground)
+            .fade_in(false)
             .show(ctx, |ui| {
                 show_pixel_panel(ui, Margin::symmetric(10.0, 8.0), |ui| {
                     ui.set_min_width(186.0);
@@ -913,6 +916,7 @@ impl UiState {
         let area_resp = Area::new(Id::new("fok_settings_panel"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .order(Order::Foreground)
+            .fade_in(false)
             .show(ctx, |ui| {
                 show_pixel_panel(ui, Margin::symmetric(10.0, 8.0), |ui| {
                     ui.set_min_width(210.0);
@@ -998,6 +1002,7 @@ impl UiState {
         let area_resp = Area::new(Id::new("fok_shop_panel"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .order(Order::Foreground)
+            .fade_in(false)
             .show(ctx, |ui| {
                 show_pixel_panel(ui, Margin::symmetric(10.0, 8.0), |ui| {
                     ui.set_width(SHOP_WIDTH - 24.0);
@@ -1032,7 +1037,7 @@ impl UiState {
                             let text_col = if selected { FG_TITLE } else { FG_MUTED };
                             let btn = Button::new(RichText::new(label).color(text_col).size(10.0))
                                 .fill(if selected { ROW_HOVER } else { BG_PANEL })
-                                .stroke(Stroke::new(1.0, stroke_col));
+                                .stroke(Stroke::new(1.0_f32, stroke_col));
                             if ui.add(btn).clicked() {
                                 next_tab = Some(tab);
                             }
@@ -1172,6 +1177,7 @@ impl UiState {
         let area_resp = Area::new(Id::new("fok_dev_panel"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .order(Order::Foreground)
+            .fade_in(false)
             .show(ctx, |ui| {
                 show_pixel_panel(ui, Margin::symmetric(10.0, 8.0), |ui| {
                     ui.set_width((DEV_WIDTH - 24.0).min(viewport.0 - 48.0).max(200.0));
@@ -1181,7 +1187,7 @@ impl UiState {
                         let badge_color = if enabled { GREEN_ON } else { RED_OFF };
                         let badge_text = if enabled { "AÇIK" } else { "KAPALI" };
                         Frame::none()
-                            .stroke(Stroke::new(1.0, badge_color))
+                            .stroke(Stroke::new(1.0_f32, badge_color))
                             .inner_margin(Margin::symmetric(4.0, 0.0))
                             .rounding(Rounding::ZERO)
                             .show(ui, |ui| {
@@ -1300,11 +1306,12 @@ impl UiState {
     }
 
     fn render_toast(&self, ctx: &Context, text: &str, viewport: (f32, f32)) {
-        let max_w = (viewport.0 * 0.82).min(560.0).max(140.0);
+        let max_w = (viewport.0 * 0.82).clamp(140.0, 560.0);
         Area::new(Id::new("fok_toast"))
             .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -42.0))
             .order(Order::Tooltip)
             .interactable(false)
+            .fade_in(false)
             .show(ctx, |ui| {
                 show_pixel_panel(ui, Margin::symmetric(14.0, 7.0), |ui| {
                     ui.set_max_width(max_w);
@@ -1319,7 +1326,7 @@ impl UiState {
         let hud_y = 14.0_f32;
         let title = match minigame.mode {
             MiniGameMode::FishCatch => "🐟 Balık",
-            MiniGameMode::BubblePop => "🫧 Köpük",
+            MiniGameMode::BubblePop => "◎ Köpük",
         };
         let painter = ctx.layer_painter(egui::LayerId::new(
             Order::Foreground,
@@ -1372,7 +1379,7 @@ fn render_shop_row(
         ui.horizontal(|ui| {
             Frame::none()
                 .fill(SHADOW_RING)
-                .stroke(Stroke::new(1.0, TRACK_BORDER))
+                .stroke(Stroke::new(1.0_f32, TRACK_BORDER))
                 .rounding(Rounding::ZERO)
                 .inner_margin(Margin::same(1.0))
                 .show(ui, |ui| {
@@ -1399,7 +1406,7 @@ fn render_shop_row(
                     (BORDER_COLOR, FG_TEXT)
                 };
                 let btn = Button::new(RichText::new(action_label).color(text_col).size(10.0))
-                    .stroke(Stroke::new(2.0, border_col))
+                    .stroke(Stroke::new(2.0_f32, border_col))
                     .min_size(Vec2::new(62.0, 22.0));
                 if ui.add_enabled(enabled, btn).clicked() {
                     clicked = true;

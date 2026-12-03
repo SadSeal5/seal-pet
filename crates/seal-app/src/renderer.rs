@@ -568,7 +568,7 @@ fn upload_texture(
 pub struct UiFrame<'a> {
     pub textures_delta: &'a egui::TexturesDelta,
     pub paint_jobs: &'a [egui::ClippedPrimitive],
-    pub screen_descriptor: egui_wgpu::ScreenDescriptor,
+    pub screen_descriptor: &'a egui_wgpu::ScreenDescriptor,
 }
 
 pub struct Renderer {
@@ -880,6 +880,16 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn apply_egui_textures(&mut self, delta: &egui::TexturesDelta) {
+        for (id, image_delta) in &delta.set {
+            self.egui_renderer
+                .update_texture(&self.device, &self.queue, *id, image_delta);
+        }
+        for id in &delta.free {
+            self.egui_renderer.free_texture(id);
+        }
+    }
+
     pub fn render_to_png(
         &mut self,
         input: &WorldRenderInput<'_>,
@@ -1084,7 +1094,7 @@ impl Renderer {
             &self.queue,
             encoder,
             ui.paint_jobs,
-            &ui.screen_descriptor,
+            ui.screen_descriptor,
         );
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1103,7 +1113,7 @@ impl Renderer {
             });
             let mut pass = pass.forget_lifetime();
             self.egui_renderer
-                .render(&mut pass, ui.paint_jobs, &ui.screen_descriptor);
+                .render(&mut pass, ui.paint_jobs, ui.screen_descriptor);
         }
         callback_cmds
     }

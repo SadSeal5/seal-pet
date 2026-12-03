@@ -58,6 +58,7 @@ impl InputController {
         self.drag.is_some()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_interactive(
         &mut self,
         height: f64,

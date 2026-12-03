@@ -910,7 +910,7 @@ impl App {
             .map(|(textures_delta, jobs, desc)| UiFrame {
                 textures_delta,
                 paint_jobs: jobs,
-                screen_descriptor: *desc,
+                screen_descriptor: desc,
             });
 
         match renderer.render(&input, ui_frame) {
@@ -1227,6 +1227,10 @@ impl ApplicationHandler for App {
 
         if self.smoke.enabled && now.duration_since(self.boot_at) >= self.smoke.duration {
             if let Some(dump_path) = self.smoke.dump_path.clone() {
+                let warmup = self.run_ui_frame(now);
+                if let (Some(renderer), Some((delta, _, _))) = (&mut self.renderer, warmup) {
+                    renderer.apply_egui_textures(&delta);
+                }
                 let ui_bundle = self.run_ui_frame(now);
                 let input = WorldRenderInput {
                     width: self.logical_w as f32,
@@ -1244,7 +1248,7 @@ impl ApplicationHandler for App {
                         .map(|(textures_delta, jobs, desc)| UiFrame {
                             textures_delta,
                             paint_jobs: jobs,
-                            screen_descriptor: *desc,
+                            screen_descriptor: desc,
                         });
                     if let Err(err) = renderer.render_to_png(&input, ui_frame, &dump_path) {
                         self.fatal_error = Some(err);
