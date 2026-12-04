@@ -1,3 +1,5 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{mpsc, Arc, Mutex};
@@ -10,8 +12,9 @@ use seal_app::renderer::{Renderer, UiFrame, WorldRenderInput};
 use seal_app::sprites::{load_window_icon, resolve_assets_dir, SpriteAssets};
 use seal_app::tray::{TrayCommand, TrayController};
 use seal_app::ui::{
-    apply_shop_action, configure_egui_style, repo_basename, DevPanelAction, DevServerSnapshot,
-    LastDevEventView, MenuCommand, SettingUpdate, UiAction, UiState, DEFAULT_TOAST_DURATION,
+    apply_shop_action, configure_egui_style, repo_basename, ActivePanel, DevPanelAction,
+    DevServerSnapshot, LastDevEventView, MenuCommand, SettingUpdate, UiAction, UiState,
+    DEFAULT_TOAST_DURATION,
 };
 use seal_audio::AudioPlayer;
 use seal_core::dev::{DevConfig, DevEvent, DevLinkQueue, DevStore, RepoState};
@@ -23,9 +26,9 @@ use seal_core::{read_save, write_save, AmbientState, Pet, SoundCue, UtilityAi, W
 use seal_platform::{
     ambient_snapshot, configure_overlay_window, cursor_pos_relative, dev_config_path,
     hwnd_from_window, is_autostart_enabled, local_time_hms, open_folder, probe_repo, save_path,
-    set_always_on_top, set_autostart, set_click_through, work_area, DevServer, DevServerOptions,
-    DevWatcher, DevWatcherConfig, SingleInstance, SystemGitRunner, AUTOSTART_SUBKEY,
-    AUTOSTART_VALUE, DEFAULT_HOST, HWND,
+    set_always_on_top, set_autostart, set_click_through, set_overlay_visible, work_area, DevServer,
+    DevServerOptions, DevWatcher, DevWatcherConfig, SingleInstance, SystemGitRunner,
+    AUTOSTART_SUBKEY, AUTOSTART_VALUE, DEFAULT_HOST, HWND,
 };
 use serde_json::json;
 use winit::application::ApplicationHandler;
@@ -33,6 +36,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
+use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Window, WindowId};
 
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\FokDesktopPetMutex";
@@ -100,9 +104,131 @@ enum DevBridgeMsg {
     PickedRepo(Option<PathBuf>),
 }
 
+fn compute_world_fingerprint(input: &WorldRenderInput<'_>, physical: (u32, u32)) -> u64 {
+    let mut h = DefaultHasher::new();
+    physical.hash(&mut h);
+    input.width.to_bits().hash(&mut h);
+    input.height.to_bits().hash(&mut h);
+
+    let ground_y = f64::from(input.height) - 4.0;
+    input.decor.list.len().hash(&mut h);
+    for d in &input.decor.list {
+        d.id.hash(&mut h);
+        if !d.is_bunting() {
+            (d.x.round() as i32).hash(&mut h);
+            (d.y(ground_y).round() as i32).hash(&mut h);
+        }
+    }
+
+    input.friends.list.len().hash(&mut h);
+    for f in &input.friends.list {
+        (f.species as u8).hash(&mut h);
+        f.active_clip_name().hash(&mut h);
+        if let Some(rect) = f.frame_rect() {
+            rect.x.hash(&mut h);
+            rect.y.hash(&mut h);
+        }
+        (f.x.round() as i32).hash(&mut h);
+        (f.y().round() as i32).hash(&mut h);
+        (f.w.round() as i32).hash(&mut h);
+        (f.h.round() as i32).hash(&mut h);
+        f.dir.hash(&mut h);
+        (f.ground_y.round() as i32).hash(&mut h);
+    }
+
+    if let Some(ball) = input.ball {
+        true.hash(&mut h);
+        (ball.x.round() as i32).hash(&mut h);
+        (ball.y.round() as i32).hash(&mut h);
+        (ball.w().round() as i32).hash(&mut h);
+        (ball.h().round() as i32).hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
+
+    if let Some(fish) = input.fish {
+        true.hash(&mut h);
+        (fish.x.round() as i32).hash(&mut h);
+        (fish.y.round() as i32).hash(&mut h);
+        (fish.w().round() as i32).hash(&mut h);
+        (fish.h().round() as i32).hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
+
+    let pet = input.pet;
+    ((pet.x * 4.0).round() as i32).hash(&mut h);
+    ((pet.y * 4.0).round() as i32).hash(&mut h);
+    pet.facing.hash(&mut h);
+    pet.scale.hash(&mut h);
+    pet.anim.clip_name().unwrap_or("idle").hash(&mut h);
+    pet.anim.frame().hash(&mut h);
+    pet.equipped.len().hash(&mut h);
+    for (slot, id) in &pet.equipped {
+        (*slot as u8).hash(&mut h);
+        id.hash(&mut h);
+    }
+
+    input.minigame.active.hash(&mut h);
+    if input.minigame.active {
+        (input.minigame.mode as u8).hash(&mut h);
+        input.minigame.score.hash(&mut h);
+        input.minigame.time.to_bits().hash(&mut h);
+        input.minigame.items.len().hash(&mut h);
+        for it in &input.minigame.items {
+            (it.mode as u8).hash(&mut h);
+            (it.x.round() as i32).hash(&mut h);
+            (it.y.round() as i32).hash(&mut h);
+            (it.w.round() as i32).hash(&mut h);
+            (it.h.round() as i32).hash(&mut h);
+            ((it.rot * 1000.0).round() as i32).hash(&mut h);
+        }
+    }
+
+    h.finish()
+}
+
+fn compute_ui_fingerprint(
+    delta: &egui::TexturesDelta,
+    paint_jobs: &[egui::ClippedPrimitive],
+    ppp: f32,
+) -> u64 {
+    if delta.set.is_empty() && paint_jobs.is_empty() {
+        return 0;
+    }
+    let mut h = DefaultHasher::new();
+    ppp.to_bits().hash(&mut h);
+    delta.set.len().hash(&mut h);
+    for (id, img_delta) in &delta.set {
+        id.hash(&mut h);
+        img_delta.pos.hash(&mut h);
+        img_delta.image.size().hash(&mut h);
+    }
+    paint_jobs.len().hash(&mut h);
+    for job in paint_jobs {
+        job.clip_rect.min.x.to_bits().hash(&mut h);
+        job.clip_rect.min.y.to_bits().hash(&mut h);
+        job.clip_rect.max.x.to_bits().hash(&mut h);
+        job.clip_rect.max.y.to_bits().hash(&mut h);
+        if let egui::epaint::Primitive::Mesh(mesh) = &job.primitive {
+            mesh.texture_id.hash(&mut h);
+            mesh.indices.hash(&mut h);
+            mesh.vertices.len().hash(&mut h);
+            for v in &mesh.vertices {
+                v.pos.x.to_bits().hash(&mut h);
+                v.pos.y.to_bits().hash(&mut h);
+                v.uv.x.to_bits().hash(&mut h);
+                v.uv.y.to_bits().hash(&mut h);
+                v.color.to_array().hash(&mut h);
+            }
+        }
+    }
+    h.finish() | 1
+}
+
 struct App {
     assets_dir: PathBuf,
-    assets: SpriteAssets,
+    assets: Arc<SpriteAssets>,
     save_path: PathBuf,
     smoke: SmokeConfig,
     boot_at: Instant,
@@ -144,6 +270,15 @@ struct App {
     dev_tx: mpsc::Sender<DevBridgeMsg>,
     dev_rx: mpsc::Receiver<DevBridgeMsg>,
 
+    last_world_fp: Option<u64>,
+    last_ui_fp: Option<u64>,
+    last_ui_sig: Option<u64>,
+    ui_dirty: bool,
+    ui_was_active: bool,
+    egui_configured: bool,
+    next_ui_repaint: Option<Instant>,
+    force_render: bool,
+
     last_tick: Instant,
     last_cursor_poll: Instant,
     last_ambient_poll: Instant,
@@ -154,7 +289,7 @@ struct App {
 }
 
 impl App {
-    fn new(assets_dir: PathBuf, assets: SpriteAssets, smoke: SmokeConfig) -> Self {
+    fn new(assets_dir: PathBuf, assets: Arc<SpriteAssets>, smoke: SmokeConfig) -> Self {
         let wa = work_area();
         let w = f64::from(wa.width);
         let h = f64::from(wa.height);
@@ -190,7 +325,6 @@ impl App {
         ui.dev.config = dev_config.clone();
 
         let egui_ctx = egui::Context::default();
-        configure_egui_style(&egui_ctx);
 
         let autostart_enabled = is_autostart_enabled(AUTOSTART_SUBKEY, AUTOSTART_VALUE);
 
@@ -233,6 +367,14 @@ impl App {
             shared_repo_state,
             dev_tx,
             dev_rx,
+            last_world_fp: None,
+            last_ui_fp: Some(0),
+            last_ui_sig: None,
+            ui_dirty: false,
+            ui_was_active: false,
+            egui_configured: false,
+            next_ui_repaint: None,
+            force_render: true,
             last_tick: now,
             last_cursor_poll: now,
             last_ambient_poll: now,
@@ -344,10 +486,11 @@ impl App {
 
     fn set_visible(&mut self, visible: bool) {
         self.window_visible = visible;
-        if let Some(window) = &self.window {
-            window.set_visible(visible);
+        if let Some(hwnd) = self.hwnd {
+            set_overlay_visible(hwnd, visible);
         }
         if visible {
+            self.force_render = true;
             if let Some(hwnd) = self.hwnd {
                 set_always_on_top(hwnd, self.pet.settings.top);
             }
@@ -735,8 +878,123 @@ impl App {
         }
     }
 
-    fn process_ui_actions(&mut self, event_loop: &ActiveEventLoop, now: Instant) {
+    fn ui_is_active(&self) -> bool {
+        self.ui.has_open_panel() || self.ui.toast.is_some() || self.minigame.active
+    }
+
+    fn ui_state_signature(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        match &self.ui.active {
+            ActivePanel::None => 0u8.hash(&mut h),
+            ActivePanel::ContextMenu { x, y } => {
+                1u8.hash(&mut h);
+                x.to_bits().hash(&mut h);
+                y.to_bits().hash(&mut h);
+                self.pet.sleeping.hash(&mut h);
+            }
+            ActivePanel::Stats { .. } => {
+                2u8.hash(&mut h);
+                self.pet.name.hash(&mut h);
+                self.pet.level().hash(&mut h);
+                (self.pet.x.round() as i32).hash(&mut h);
+                (self.pet.y.round() as i32).hash(&mut h);
+                ((self.pet.needs.hunger * 2.0).round() as i32).hash(&mut h);
+                ((self.pet.needs.happiness * 2.0).round() as i32).hash(&mut h);
+                ((self.pet.needs.energy * 2.0).round() as i32).hash(&mut h);
+                ((self.pet.needs.clean * 2.0).round() as i32).hash(&mut h);
+                ((self.pet.needs.love * 2.0).round() as i32).hash(&mut h);
+            }
+            ActivePanel::Settings => {
+                3u8.hash(&mut h);
+                self.pet.scale.hash(&mut h);
+                self.pet.settings.top.hash(&mut h);
+                self.pet.settings.sound.hash(&mut h);
+                self.pet.settings.follow.hash(&mut h);
+            }
+            ActivePanel::Shop { tab } => {
+                4u8.hash(&mut h);
+                (*tab as u8).hash(&mut h);
+                self.pet.coins.hash(&mut h);
+                self.pet.owned.hash(&mut h);
+                for (slot, id) in &self.pet.equipped {
+                    (*slot as u8).hash(&mut h);
+                    id.hash(&mut h);
+                }
+                self.decor.list.len().hash(&mut h);
+                for d in &self.decor.list {
+                    d.id.hash(&mut h);
+                }
+            }
+            ActivePanel::Dev => {
+                5u8.hash(&mut h);
+                self.ui.dev.config.enabled.hash(&mut h);
+                self.ui.dev.config.repo.hash(&mut h);
+                self.ui.dev.config.port.hash(&mut h);
+                self.ui.dev.server.hash(&mut h);
+                if let Some(ev) = &self.ui.dev.last_event {
+                    ev.line.hash(&mut h);
+                    ev.time_hms.hash(&mut h);
+                }
+                if let Some(st) = &self.ui.dev.state {
+                    st.ok.hash(&mut h);
+                    st.error.hash(&mut h);
+                    st.status.branch.hash(&mut h);
+                    st.status.ahead.hash(&mut h);
+                    st.status.behind.hash(&mut h);
+                    st.status.changes.hash(&mut h);
+                    st.status.staged.hash(&mut h);
+                    st.status.untracked.hash(&mut h);
+                    st.status.conflicts.hash(&mut h);
+                    if let Some(c) = &st.commit {
+                        c.hash.hash(&mut h);
+                        c.subject.hash(&mut h);
+                    }
+                }
+            }
+        }
+        if let Some(toast) = &self.ui.toast {
+            true.hash(&mut h);
+            toast.text.hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        self.minigame.active.hash(&mut h);
+        if self.minigame.active {
+            (self.minigame.mode as u8).hash(&mut h);
+            self.minigame.score.hash(&mut h);
+            (self.minigame.time.ceil() as i32).hash(&mut h);
+            self.minigame.pops.len().hash(&mut h);
+            for pop in &self.minigame.pops {
+                (pop.x.round() as i32).hash(&mut h);
+                (pop.y.round() as i32).hash(&mut h);
+                pop.text.hash(&mut h);
+                ((pop.life * 20.0).round() as i32).hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    fn world_is_dirty(&self) -> bool {
+        let Some(renderer) = &self.renderer else {
+            return false;
+        };
+        let input = WorldRenderInput {
+            width: self.logical_w as f32,
+            height: self.logical_h as f32,
+            pet: &self.pet,
+            decor: &self.decor,
+            friends: &self.friends,
+            ball: self.ball.as_ref(),
+            fish: self.fish.as_ref(),
+            minigame: &self.minigame,
+        };
+        let fp = compute_world_fingerprint(&input, renderer.physical_size());
+        self.last_world_fp != Some(fp)
+    }
+
+    fn process_ui_actions(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> bool {
         let actions = self.ui.drain_actions();
+        let had_actions = !actions.is_empty();
         for action in actions {
             match action {
                 UiAction::Command(cmd) => self.run_menu_command(cmd, event_loop, now),
@@ -758,6 +1016,7 @@ impl App {
                 UiAction::SelectTab(_) | UiAction::Dismiss => {}
             }
         }
+        had_actions
     }
 
     fn step_simulation(&mut self, event_loop: &ActiveEventLoop, now: Instant) {
@@ -852,14 +1111,13 @@ impl App {
     fn run_ui_frame(
         &mut self,
         now: Instant,
-    ) -> Option<(
-        egui::TexturesDelta,
-        Vec<egui::ClippedPrimitive>,
-        egui_wgpu::ScreenDescriptor,
-    )> {
+    ) -> Option<(egui::TexturesDelta, Vec<egui::ClippedPrimitive>, f32)> {
         let window = self.window.as_ref()?;
         let egui_state = self.egui_state.as_mut()?;
-        let physical = window.inner_size();
+        if !self.egui_configured {
+            configure_egui_style(&self.egui_ctx);
+            self.egui_configured = true;
+        }
         let raw_input = egui_state.take_egui_input(window);
         let viewport = (self.logical_w as f32, self.logical_h as f32);
 
@@ -876,22 +1134,66 @@ impl App {
         });
         egui_state.handle_platform_output(window, full_output.platform_output);
 
+        let repaint_delay = full_output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |v| v.repaint_delay);
+        self.next_ui_repaint = if repaint_delay == Duration::MAX {
+            None
+        } else if repaint_delay.is_zero() {
+            Some(now)
+        } else {
+            now.checked_add(repaint_delay)
+        };
+
         let paint_jobs = self
             .egui_ctx
             .tessellate(full_output.shapes, full_output.pixels_per_point);
-        let screen_descriptor = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [physical.width.max(1), physical.height.max(1)],
-            pixels_per_point: full_output.pixels_per_point,
-        };
-        Some((full_output.textures_delta, paint_jobs, screen_descriptor))
+        Some((
+            full_output.textures_delta,
+            paint_jobs,
+            full_output.pixels_per_point,
+        ))
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let ui_bundle = self.run_ui_frame(now);
-        self.process_ui_actions(event_loop, now);
+        let ui_active = self.ui_is_active();
+        let ui_sig = self.ui_state_signature();
+        if self.last_ui_sig != Some(ui_sig) {
+            self.ui_dirty = true;
+        }
+        let need_ui = ui_active
+            || self.ui_was_active
+            || self.ui_dirty
+            || self.next_ui_repaint.is_some_and(|t| now >= t);
+
+        let mut ui_bundle = if need_ui {
+            self.run_ui_frame(now)
+        } else {
+            None
+        };
+
+        let had_actions = self.process_ui_actions(event_loop, now);
+        if self.exiting {
+            return;
+        }
         self.update_interactive();
 
+        if had_actions {
+            if let (Some(renderer), Some((delta, _, _))) = (&mut self.renderer, &ui_bundle) {
+                if !delta.set.is_empty() || !delta.free.is_empty() {
+                    renderer.apply_egui_textures(delta);
+                }
+            }
+            if self.ui_is_active() || self.ui_was_active {
+                ui_bundle = self.run_ui_frame(now);
+            }
+        }
+
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
         let input = WorldRenderInput {
             width: self.logical_w as f32,
             height: self.logical_h as f32,
@@ -902,25 +1204,35 @@ impl App {
             fish: self.fish.as_ref(),
             minigame: &self.minigame,
         };
-        let Some(renderer) = &mut self.renderer else {
-            return;
-        };
+        let world_fp = compute_world_fingerprint(&input, renderer.physical_size());
+        let ui_fp = ui_bundle.as_ref().map_or(0, |(delta, jobs, ppp)| {
+            compute_ui_fingerprint(delta, jobs, *ppp)
+        });
+        let dirty = self.force_render
+            || self.last_world_fp != Some(world_fp)
+            || self.last_ui_fp != Some(ui_fp);
+
         let ui_frame = ui_bundle
             .as_ref()
-            .map(|(textures_delta, jobs, desc)| UiFrame {
+            .map(|(textures_delta, jobs, ppp)| UiFrame {
                 textures_delta,
                 paint_jobs: jobs,
-                screen_descriptor: desc,
+                pixels_per_point: *ppp,
             });
 
-        match renderer.render(&input, ui_frame) {
-            Ok(()) => {}
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                renderer.reconfigure();
+        match renderer.render_if_dirty(&input, ui_frame, dirty) {
+            Ok(_) => {
+                if dirty {
+                    self.last_world_fp = Some(world_fp);
+                    self.last_ui_fp = Some(ui_fp);
+                    self.force_render = false;
+                }
+                self.last_ui_sig = Some(self.ui_state_signature());
+                self.ui_was_active = self.ui_is_active();
+                self.ui_dirty = false;
             }
-            Err(wgpu::SurfaceError::Timeout) => {}
-            Err(wgpu::SurfaceError::OutOfMemory) => {
-                self.fatal_error = Some("GPU surface out of memory".to_owned());
+            Err(err) => {
+                self.fatal_error = Some(err);
                 self.exiting = true;
                 event_loop.exit();
             }
@@ -955,10 +1267,11 @@ impl ApplicationHandler for App {
         let wa = work_area();
         let attrs = Window::default_attributes()
             .with_title("Fok")
-            .with_transparent(true)
+            .with_transparent(false)
             .with_decorations(false)
             .with_resizable(false)
-            .with_visible(!self.smoke.enabled)
+            .with_visible(false)
+            .with_drag_and_drop(false)
             .with_position(PhysicalPosition::new(wa.x, wa.y))
             .with_inner_size(PhysicalSize::new(wa.width as u32, wa.height as u32))
             .with_window_icon(load_window_icon(&self.assets_dir));
@@ -1000,8 +1313,9 @@ impl ApplicationHandler for App {
 
         let renderer = match Renderer::new(
             Arc::clone(&window),
-            &self.assets,
+            Arc::clone(&self.assets),
             (self.logical_w as f32, self.logical_h as f32),
+            physical,
         ) {
             Ok(r) => r,
             Err(e) => {
@@ -1017,7 +1331,7 @@ impl ApplicationHandler for App {
             &*window,
             Some(scale_factor as f32),
             None,
-            None,
+            Some(1024),
         );
 
         if !self.smoke.enabled {
@@ -1034,11 +1348,10 @@ impl ApplicationHandler for App {
         }
 
         println!(
-            "[boot] W={:.0} H={:.0} scale_factor={:.2} alpha_mode={:?} clips={}",
+            "[boot] W={:.0} H={:.0} scale_factor={:.2} backend=layered_dib clips={}",
             self.logical_w,
             self.logical_h,
             self.scale_factor,
-            renderer.alpha_mode(),
             self.assets.seal.len(),
         );
 
@@ -1047,8 +1360,21 @@ impl ApplicationHandler for App {
         self.window = Some(window);
         let now = Instant::now();
         self.open_smoke_panel_if_configured(now);
+        self.last_ui_sig = Some(self.ui_state_signature());
+        self.ui_dirty = self.ui_is_active();
         self.last_tick = now;
         self.next_frame = now;
+
+        if !self.smoke.enabled {
+            self.render_frame(event_loop);
+            if self.exiting {
+                return;
+            }
+            if let Some(hwnd) = self.hwnd {
+                set_overlay_visible(hwnd, true);
+                set_always_on_top(hwnd, self.pet.settings.top);
+            }
+        }
     }
 
     fn window_event(
@@ -1057,10 +1383,16 @@ impl ApplicationHandler for App {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
-        let egui_consumed = match (&self.window, &mut self.egui_state) {
-            (Some(w), Some(state)) => state.on_window_event(w, &event).consumed,
-            _ => false,
+        let egui_resp = match (&self.window, &mut self.egui_state) {
+            (Some(w), Some(state)) => Some(state.on_window_event(w, &event)),
+            _ => None,
         };
+        let egui_consumed = egui_resp.as_ref().is_some_and(|r| r.consumed);
+        if egui_resp.as_ref().is_some_and(|r| r.repaint)
+            && (self.ui_is_active() || self.ui_was_active)
+        {
+            self.ui_dirty = true;
+        }
 
         match event {
             WindowEvent::CloseRequested => {
@@ -1069,6 +1401,11 @@ impl ApplicationHandler for App {
                 self.exiting = true;
                 event_loop.exit();
             }
+            WindowEvent::Moved(pos) => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_position(pos.x, pos.y);
+                }
+            }
             WindowEvent::Resized(physical) => {
                 if let Some(window) = &self.window {
                     self.scale_factor = window.scale_factor().max(1.0);
@@ -1076,7 +1413,18 @@ impl ApplicationHandler for App {
                 self.logical_w = f64::from(physical.width.max(1)) / self.scale_factor;
                 self.logical_h = f64::from(physical.height.max(1)) / self.scale_factor;
                 if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(physical, (self.logical_w as f32, self.logical_h as f32));
+                    if let Err(err) =
+                        renderer.resize(physical, (self.logical_w as f32, self.logical_h as f32))
+                    {
+                        self.fatal_error = Some(err);
+                        self.exiting = true;
+                        event_loop.exit();
+                        return;
+                    }
+                    self.force_render = true;
+                    if self.ui_is_active() || self.ui_was_active {
+                        self.ui_dirty = true;
+                    }
                 }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -1086,7 +1434,18 @@ impl ApplicationHandler for App {
                     self.logical_w = f64::from(physical.width.max(1)) / self.scale_factor;
                     self.logical_h = f64::from(physical.height.max(1)) / self.scale_factor;
                     if let Some(renderer) = &mut self.renderer {
-                        renderer.resize(physical, (self.logical_w as f32, self.logical_h as f32));
+                        if let Err(err) = renderer
+                            .resize(physical, (self.logical_w as f32, self.logical_h as f32))
+                        {
+                            self.fatal_error = Some(err);
+                            self.exiting = true;
+                            event_loop.exit();
+                            return;
+                        }
+                        self.force_render = true;
+                        if self.ui_is_active() || self.ui_was_active {
+                            self.ui_dirty = true;
+                        }
                     }
                 }
             }
@@ -1219,8 +1578,20 @@ impl ApplicationHandler for App {
                 self.next_frame += step;
             }
             if !self.smoke.enabled && self.window_visible {
-                if let Some(window) = &self.window {
-                    window.request_redraw();
+                let ui_sig = self.ui_state_signature();
+                if self.last_ui_sig != Some(ui_sig) {
+                    self.ui_dirty = true;
+                }
+                let ui_repaint_due = self.next_ui_repaint.is_some_and(|t| now >= t);
+                if self.force_render
+                    || self.ui_dirty
+                    || self.ui_was_active != self.ui_is_active()
+                    || ui_repaint_due
+                    || self.world_is_dirty()
+                {
+                    if let Some(window) = &self.window {
+                        window.request_redraw();
+                    }
                 }
             }
         }
@@ -1245,10 +1616,10 @@ impl ApplicationHandler for App {
                 if let Some(renderer) = &mut self.renderer {
                     let ui_frame = ui_bundle
                         .as_ref()
-                        .map(|(textures_delta, jobs, desc)| UiFrame {
+                        .map(|(textures_delta, jobs, ppp)| UiFrame {
                             textures_delta,
                             paint_jobs: jobs,
-                            screen_descriptor: desc,
+                            pixels_per_point: *ppp,
                         });
                     if let Err(err) = renderer.render_to_png(&input, ui_frame, &dump_path) {
                         self.fatal_error = Some(err);
@@ -1284,7 +1655,7 @@ fn main() -> ExitCode {
         }
     };
     let assets = match SpriteAssets::load(&assets_dir) {
-        Ok(a) => a,
+        Ok(a) => Arc::new(a),
         Err(err) => {
             eprintln!("error: {err}");
             return ExitCode::FAILURE;

@@ -1,11 +1,13 @@
 use std::f32::consts::FRAC_PI_2;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use seal_app::cpu_renderer::{
-    blit_sprite, CpuEguiRasterizer, CpuFramebuffer, CpuWorldRenderer, RectI32, SpriteSource,
+    bgra_to_straight_rgba, blit_sprite, CpuEguiRasterizer, CpuFramebuffer, CpuOffscreenBuffer,
+    CpuWorldRenderer, RectI32, SpriteSource,
 };
 use seal_app::renderer::WorldRenderInput;
 use seal_app::sprites::{LoadedImage, SpriteAssets};
@@ -122,21 +124,21 @@ fn rect_i32_operations_work_correctly() {
 
 #[test]
 fn blit_sprite_handles_crop_flip_rotation_and_premul_alpha() {
-    // 4x2 premultiplied RGBA sprite:
+    // 4x2 premultiplied BGRA sprite:
     // Row 0: [R, G, B, W]
-    // Row 1: [half-transparent red (128,0,0,128), empty, empty, blue]
+    // Row 1: [half-transparent red (0,0,128,128), empty, empty, blue]
     let sprite = LoadedImage {
         width: 4,
         height: 2,
-        premul_rgba: vec![
-            255, 0, 0, 255, // (0,0) red
+        premul_bgra: vec![
+            0, 0, 255, 255, // (0,0) red
             0, 255, 0, 255, // (1,0) green
-            0, 0, 255, 255, // (2,0) blue
+            255, 0, 0, 255, // (2,0) blue
             255, 255, 255, 255, // (3,0) white
-            128, 0, 0, 128, // (0,1) 50% premul red
+            0, 0, 128, 128, // (0,1) 50% premul red
             0, 0, 0, 0, // (1,1) transparent
             0, 0, 0, 0, // (2,1) transparent
-            0, 0, 255, 255, // (3,1) blue
+            255, 0, 0, 255, // (3,1) blue
         ],
     };
 
@@ -204,7 +206,7 @@ fn blit_sprite_handles_crop_flip_rotation_and_premul_alpha() {
 #[test]
 fn dirty_rect_clearing_leaves_zero_ghost_trails_when_pet_moves() {
     let assets = load_assets();
-    let mut renderer = CpuWorldRenderer::new(&assets, 800, 600);
+    let mut renderer = CpuOffscreenBuffer::new(&assets, 800, 600);
     let mut pet = make_pet();
     pet.x = 100.0;
     pet.y = 600.0 - 4.0 - 44.0 * 3.0;
@@ -325,7 +327,7 @@ fn cpu_world_renderer_renders_full_scene_with_flipped_accessories_decor_and_mini
         bubble_item.y = 180.0;
     }
 
-    let mut renderer = CpuWorldRenderer::new(&assets, 900, 600);
+    let mut renderer = CpuOffscreenBuffer::new(&assets, 900, 600);
     let input = WorldRenderInput {
         width: 900.0,
         height: 600.0,
@@ -547,7 +549,7 @@ fn cpu_egui_rasterizer_handles_arbitrary_triangles_clip_and_hidpi() {
 #[test]
 fn cpu_world_renderer_save_png_writes_valid_rgba_image() {
     let assets = load_assets();
-    let mut renderer = CpuWorldRenderer::new(&assets, 320, 240);
+    let mut renderer = CpuOffscreenBuffer::new(&assets, 320, 240);
     let mut pet = make_pet();
     pet.x = 80.0;
     pet.y = 240.0 - 4.0 - 44.0 * 3.0;
@@ -615,6 +617,80 @@ fn layered_surface_presents_dib_to_hidden_win32_window() {
 }
 
 #[test]
+fn cpu_world_renderer_renders_directly_into_external_slice() {
+    let assets = Arc::new(load_assets());
+    let mut renderer = CpuWorldRenderer::new(Arc::clone(&assets));
+    let mut pet = make_pet();
+    pet.x = 64.0;
+    pet.y = 320.0 - 4.0 - 44.0 * 3.0;
+    let decor = DecorManager::new();
+    let friends = FriendsManager::new(assets.friends_atlas.clone());
+    let minigame = MiniGame::new();
+
+    let (w, h) = (480u32, 320u32);
+    let mut external_bgra = vec![0u8; w as usize * h as usize * 4];
+
+    let input1 = WorldRenderInput {
+        width: w as f32,
+        height: h as f32,
+        pet: &pet,
+        decor: &decor,
+        friends: &friends,
+        ball: None,
+        fish: None,
+        minigame: &minigame,
+    };
+    let d1 = renderer
+        .render_into(w, h, &mut external_bgra, &input1, None, &[], 1.0)
+        .expect("frame 1 dirty rect");
+    assert!(!d1.is_empty());
+
+    let rgba1 = bgra_to_straight_rgba(&external_bgra);
+    let count_rect_alpha = |buf: &[u8], rx: i32, ry: i32, rw: i32, rh: i32| -> usize {
+        let mut count = 0usize;
+        let x0 = rx.max(0);
+        let y0 = ry.max(0);
+        let x1 = (rx + rw).min(w as i32);
+        let y1 = (ry + rh).min(h as i32);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let off = (y as usize * w as usize + x as usize) * 4;
+                if buf[off + 3] > 0 {
+                    count += 1;
+                }
+            }
+        }
+        count
+    };
+    let old_count = count_rect_alpha(&rgba1, 64, pet.y.round() as i32, 144, 144);
+    assert!(old_count > 100);
+
+    pet.x = 264.0;
+    let input2 = WorldRenderInput {
+        width: w as f32,
+        height: h as f32,
+        pet: &pet,
+        decor: &decor,
+        friends: &friends,
+        ball: None,
+        fish: None,
+        minigame: &minigame,
+    };
+    let _ = renderer
+        .render_into(w, h, &mut external_bgra, &input2, None, &[], 1.0)
+        .expect("frame 2 dirty rect");
+    let rgba2 = bgra_to_straight_rgba(&external_bgra);
+    assert_eq!(
+        count_rect_alpha(&rgba2, 56, pet.y.round() as i32 - 8, 160, 165),
+        0
+    );
+    assert_eq!(
+        count_rect_alpha(&rgba2, 264, pet.y.round() as i32, 144, 144),
+        old_count
+    );
+}
+
+#[test]
 #[ignore]
 fn bench_cpu_frame() {
     let assets = load_assets();
@@ -656,7 +732,7 @@ fn bench_cpu_frame() {
     let mut ui = UiState::new();
     ui.show_shop(vw, vh);
 
-    let mut renderer = CpuWorldRenderer::new(&assets, w, h);
+    let mut renderer = CpuOffscreenBuffer::new(&assets, w, h);
     let now = Instant::now();
 
     let make_raw_input = || egui::RawInput {

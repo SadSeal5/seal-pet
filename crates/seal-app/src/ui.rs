@@ -13,7 +13,7 @@ use seal_core::dev::{DevConfig, RepoState};
 use seal_core::world::{DecorManager, MiniGame, MiniGameMode};
 use seal_core::{Pet, ShopCatalog, Slot};
 
-use crate::sprites::SpriteAssets;
+use crate::sprites::{LoadedImage, SpriteAssets};
 
 pub const STATS_AUTO_HIDE: Duration = Duration::from_secs(9);
 pub const DEFAULT_TOAST_DURATION: Duration = Duration::from_millis(2600);
@@ -103,7 +103,7 @@ pub enum UiAction {
     Dismiss,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct DevServerSnapshot {
     pub started: bool,
     pub port: Option<u16>,
@@ -147,6 +147,20 @@ pub struct ShopTextureCache {
     decor: HashMap<String, TextureHandle>,
 }
 
+fn premul_bgra_to_color_image(img: &LoadedImage) -> ColorImage {
+    let pixels = img
+        .premul_bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[b, g, r, a]| Color32::from_rgba_premultiplied(r, g, b, a))
+        .collect();
+    ColorImage {
+        size: [img.width as usize, img.height as usize],
+        pixels,
+    }
+}
+
 impl ShopTextureCache {
     pub fn ensure_loaded(&mut self, ctx: &Context, assets: &SpriteAssets) {
         if self.loaded {
@@ -154,10 +168,7 @@ impl ShopTextureCache {
         }
         self.loaded = true;
         for (id, img) in &assets.accessories {
-            let color_image = ColorImage::from_rgba_premultiplied(
-                [img.width as usize, img.height as usize],
-                &img.premul_rgba,
-            );
+            let color_image = premul_bgra_to_color_image(img);
             let handle = ctx.load_texture(
                 format!("shop_acc_{id}"),
                 color_image,
@@ -166,10 +177,7 @@ impl ShopTextureCache {
             self.accessories.insert(id.clone(), handle);
         }
         for (id, img) in &assets.decor {
-            let color_image = ColorImage::from_rgba_premultiplied(
-                [img.width as usize, img.height as usize],
-                &img.premul_rgba,
-            );
+            let color_image = premul_bgra_to_color_image(img);
             let handle = ctx.load_texture(
                 format!("shop_dec_{id}"),
                 color_image,
@@ -492,6 +500,7 @@ pub fn seal_visuals() -> Visuals {
 }
 
 pub fn configure_egui_style(ctx: &Context) {
+    ctx.options_mut(|o| o.preload_font_glyphs = false);
     ctx.set_fonts(build_font_definitions());
     ctx.set_visuals(seal_visuals());
     ctx.style_mut(|style| {
@@ -682,7 +691,6 @@ impl UiState {
         now: Instant,
     ) {
         self.tick(now);
-        self.shop_textures.ensure_loaded(ctx, assets);
         self.panel_rects.clear();
 
         if minigame.active {
@@ -702,6 +710,7 @@ impl UiState {
                 self.render_settings_panel(ctx, pet);
             }
             ActivePanel::Shop { tab } => {
+                self.shop_textures.ensure_loaded(ctx, assets);
                 self.render_shop_panel(ctx, &assets.shop, pet, decor, tab, viewport);
             }
             ActivePanel::Dev => {

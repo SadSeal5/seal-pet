@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use egui::epaint::{Mesh, Primitive, Vertex, WHITE_UV};
 use egui::{
@@ -114,8 +115,8 @@ impl<'a> SpriteSource<'a> {
         Self {
             width: img.width,
             height: img.height,
-            pixels: &img.premul_rgba,
-            format: PixelFormat::PremulRgba,
+            pixels: &img.premul_bgra,
+            format: PixelFormat::PremulBgra,
         }
     }
 
@@ -135,31 +136,129 @@ impl<'a> From<&'a LoadedImage> for SpriteSource<'a> {
     }
 }
 
-struct CpuSprite {
-    width: u32,
-    height: u32,
-    premul_bgra: Vec<u8>,
+#[derive(Debug, Default, Clone)]
+pub struct CpuDirtyState {
+    pub prev_dirty: Vec<RectI32>,
+    pub cur_dirty: Vec<RectI32>,
 }
 
-impl CpuSprite {
-    fn from_loaded(img: &LoadedImage) -> Self {
-        let mut premul_bgra = Vec::with_capacity(img.premul_rgba.len());
-        for &[r, g, b, a] in img.premul_rgba.as_chunks::<4>().0 {
-            premul_bgra.extend_from_slice(&[b, g, r, a]);
+impl CpuDirtyState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.prev_dirty.clear();
+        self.cur_dirty.clear();
+    }
+
+    pub fn begin_frame(&mut self, width: u32, height: u32, bgra: &mut [u8]) {
+        let w = width as i32;
+        let h = height as i32;
+        let stride = width as usize * 4;
+        let required = height as usize * stride;
+        if bgra.len() < required {
+            self.cur_dirty.clear();
+            return;
         }
-        Self {
-            width: img.width,
-            height: img.height,
-            premul_bgra,
+        for rect in &self.prev_dirty {
+            let c = rect.clamp(w, h);
+            if c.is_empty() {
+                continue;
+            }
+            let x0 = c.x as usize * 4;
+            let x1 = c.right() as usize * 4;
+            for y in c.y as usize..c.bottom() as usize {
+                let row = y * stride;
+                bgra[row + x0..row + x1].fill(0);
+            }
+        }
+        self.cur_dirty.clear();
+    }
+
+    pub fn mark_dirty(&mut self, width: u32, height: u32, rect: RectI32) {
+        let c = rect.clamp(width as i32, height as i32);
+        if !c.is_empty() {
+            self.cur_dirty.push(c);
         }
     }
 
-    fn as_source(&self) -> SpriteSource<'_> {
-        SpriteSource {
-            width: self.width,
-            height: self.height,
-            pixels: &self.premul_bgra,
-            format: PixelFormat::PremulBgra,
+    pub fn end_frame(&mut self, width: u32, height: u32) -> Option<RectI32> {
+        let w = width as i32;
+        let h = height as i32;
+        let mut bounds = RectI32::default();
+        for r in self.prev_dirty.iter().chain(self.cur_dirty.iter()) {
+            bounds = bounds.union(r.clamp(w, h));
+        }
+        self.prev_dirty.clear();
+        std::mem::swap(&mut self.prev_dirty, &mut self.cur_dirty);
+        if bounds.is_empty() {
+            None
+        } else {
+            Some(bounds)
+        }
+    }
+}
+
+pub struct CpuCanvas<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: &'a mut [u8],
+    pub dirty: &'a mut CpuDirtyState,
+}
+
+impl<'a> CpuCanvas<'a> {
+    pub fn new(width: u32, height: u32, bgra: &'a mut [u8], dirty: &'a mut CpuDirtyState) -> Self {
+        Self {
+            width,
+            height,
+            bgra,
+            dirty,
+        }
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.dirty.begin_frame(self.width, self.height, self.bgra);
+    }
+
+    pub fn mark_dirty(&mut self, rect: RectI32) {
+        self.dirty.mark_dirty(self.width, self.height, rect);
+    }
+
+    pub fn end_frame(&mut self) -> Option<RectI32> {
+        self.dirty.end_frame(self.width, self.height)
+    }
+
+    fn fill_solid_bgra_clipped(&mut self, rect: RectI32, bgra: [u8; 4]) {
+        let c = rect.clamp(self.width as i32, self.height as i32);
+        if c.is_empty() || bgra[3] == 0 {
+            return;
+        }
+        let stride = self.width as usize * 4;
+        if self.bgra.len() < self.height as usize * stride {
+            return;
+        }
+        let x0 = c.x as usize * 4;
+        let x1 = c.right() as usize * 4;
+        if bgra[3] == 255 {
+            for y in c.y as usize..c.bottom() as usize {
+                let row = y * stride;
+                for px in self.bgra[row + x0..row + x1].as_chunks_mut::<4>().0 {
+                    *px = bgra;
+                }
+            }
+        } else {
+            let [sb, sg, sr, sa] = bgra;
+            let inv_a = 255 - u16::from(sa);
+            for y in c.y as usize..c.bottom() as usize {
+                let row = y * stride;
+                for px in self.bgra[row + x0..row + x1].as_chunks_mut::<4>().0 {
+                    px[0] = sb.saturating_add(((u16::from(px[0]) * inv_a + 127) / 255) as u8);
+                    px[1] = sg.saturating_add(((u16::from(px[1]) * inv_a + 127) / 255) as u8);
+                    px[2] = sr.saturating_add(((u16::from(px[2]) * inv_a + 127) / 255) as u8);
+                    px[3] = sa.saturating_add(((u16::from(px[3]) * inv_a + 127) / 255) as u8);
+                }
+            }
         }
     }
 }
@@ -168,8 +267,13 @@ pub struct CpuFramebuffer {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
-    pub prev_dirty: Vec<RectI32>,
-    pub cur_dirty: Vec<RectI32>,
+    pub dirty: CpuDirtyState,
+}
+
+impl<'a> From<&'a mut CpuFramebuffer> for CpuCanvas<'a> {
+    fn from(fb: &'a mut CpuFramebuffer) -> Self {
+        fb.as_canvas()
+    }
 }
 
 impl CpuFramebuffer {
@@ -180,8 +284,7 @@ impl CpuFramebuffer {
             width: w,
             height: h,
             bgra: vec![0; w as usize * h as usize * 4],
-            prev_dirty: Vec::new(),
-            cur_dirty: Vec::new(),
+            dirty: CpuDirtyState::new(),
         }
     }
 
@@ -195,50 +298,24 @@ impl CpuFramebuffer {
         self.height = h;
         self.bgra.clear();
         self.bgra.resize(w as usize * h as usize * 4, 0);
-        self.prev_dirty.clear();
-        self.cur_dirty.clear();
+        self.dirty.clear();
+    }
+
+    pub fn as_canvas(&mut self) -> CpuCanvas<'_> {
+        CpuCanvas::new(self.width, self.height, &mut self.bgra, &mut self.dirty)
     }
 
     pub fn begin_frame(&mut self) {
-        let w = self.width as i32;
-        let h = self.height as i32;
-        let stride = self.width as usize * 4;
-        for rect in &self.prev_dirty {
-            let c = rect.clamp(w, h);
-            if c.is_empty() {
-                continue;
-            }
-            let x0 = c.x as usize * 4;
-            let x1 = c.right() as usize * 4;
-            for y in c.y as usize..c.bottom() as usize {
-                let row = y * stride;
-                self.bgra[row + x0..row + x1].fill(0);
-            }
-        }
-        self.cur_dirty.clear();
+        self.dirty
+            .begin_frame(self.width, self.height, &mut self.bgra);
     }
 
     pub fn end_frame(&mut self) -> Option<RectI32> {
-        let w = self.width as i32;
-        let h = self.height as i32;
-        let mut bounds = RectI32::default();
-        for r in self.prev_dirty.iter().chain(self.cur_dirty.iter()) {
-            bounds = bounds.union(r.clamp(w, h));
-        }
-        self.prev_dirty.clear();
-        std::mem::swap(&mut self.prev_dirty, &mut self.cur_dirty);
-        if bounds.is_empty() {
-            None
-        } else {
-            Some(bounds)
-        }
+        self.dirty.end_frame(self.width, self.height)
     }
 
     pub fn mark_dirty(&mut self, rect: RectI32) {
-        let c = rect.clamp(self.width as i32, self.height as i32);
-        if !c.is_empty() {
-            self.cur_dirty.push(c);
-        }
+        self.dirty.mark_dirty(self.width, self.height, rect);
     }
 
     pub fn copy_to_bgra(&self, dst: &mut [u8], dirty: Option<RectI32>) {
@@ -282,58 +359,40 @@ impl CpuFramebuffer {
     }
 
     pub fn to_straight_rgba(&self) -> Vec<u8> {
-        let mut rgba = Vec::with_capacity(self.bgra.len());
-        for &[b, g, r, a] in self.bgra.as_chunks::<4>().0 {
-            rgba.extend_from_slice(&unpremul_bgra_pixel(b, g, r, a));
-        }
-        rgba
+        bgra_to_straight_rgba(&self.bgra)
     }
 
     pub fn save_png(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("failed to create PNG parent dir: {e}"))?;
-        }
-        let rgba = self.to_straight_rgba();
-        image::save_buffer(
-            path,
-            &rgba,
-            self.width,
-            self.height,
-            image::ColorType::Rgba8,
-        )
-        .map_err(|e| format!("failed to save PNG {}: {e}", path.display()))
+        save_bgra_png(&self.bgra, self.width, self.height, path)
     }
+}
 
-    fn fill_solid_bgra_clipped(&mut self, rect: RectI32, bgra: [u8; 4]) {
-        let c = rect.clamp(self.width as i32, self.height as i32);
-        if c.is_empty() || bgra[3] == 0 {
-            return;
-        }
-        let stride = self.width as usize * 4;
-        let x0 = c.x as usize * 4;
-        let x1 = c.right() as usize * 4;
-        if bgra[3] == 255 {
-            for y in c.y as usize..c.bottom() as usize {
-                let row = y * stride;
-                for px in self.bgra[row + x0..row + x1].as_chunks_mut::<4>().0 {
-                    *px = bgra;
-                }
-            }
-        } else {
-            let [sb, sg, sr, sa] = bgra;
-            let inv_a = 255 - u16::from(sa);
-            for y in c.y as usize..c.bottom() as usize {
-                let row = y * stride;
-                for px in self.bgra[row + x0..row + x1].as_chunks_mut::<4>().0 {
-                    px[0] = sb.saturating_add(((u16::from(px[0]) * inv_a + 127) / 255) as u8);
-                    px[1] = sg.saturating_add(((u16::from(px[1]) * inv_a + 127) / 255) as u8);
-                    px[2] = sr.saturating_add(((u16::from(px[2]) * inv_a + 127) / 255) as u8);
-                    px[3] = sa.saturating_add(((u16::from(px[3]) * inv_a + 127) / 255) as u8);
-                }
-            }
-        }
+pub fn bgra_to_straight_rgba(bgra: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for &[b, g, r, a] in bgra.as_chunks::<4>().0 {
+        rgba.extend_from_slice(&unpremul_bgra_pixel(b, g, r, a));
     }
+    rgba
+}
+
+pub fn save_bgra_png(bgra: &[u8], width: u32, height: u32, path: &Path) -> Result<(), String> {
+    let expected = width as usize * height as usize * 4;
+    if bgra.len() < expected {
+        return Err(format!(
+            "BGRA buffer too small ({} < {}) for {}x{}",
+            bgra.len(),
+            expected,
+            width,
+            height
+        ));
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create PNG parent dir: {e}"))?;
+    }
+    let rgba = bgra_to_straight_rgba(&bgra[..expected]);
+    image::save_buffer(path, &rgba, width, height, image::ColorType::Rgba8)
+        .map_err(|e| format!("failed to save PNG {}: {e}", path.display()))
 }
 
 #[inline(always)]
@@ -407,8 +466,8 @@ fn apply_tint_bgra(px: [u8; 4], scales: [u32; 4]) -> [u8; 4] {
     ]
 }
 
-pub fn blit_sprite(
-    fb: &mut CpuFramebuffer,
+pub fn blit_sprite<'a>(
+    target: impl Into<CpuCanvas<'a>>,
     src: SpriteSource<'_>,
     src_rect: RectI32,
     dst: (f32, f32, f32, f32),
@@ -416,12 +475,14 @@ pub fn blit_sprite(
     rotation: f32,
     tint_rgba: [f32; 4],
 ) {
+    let mut fb = target.into();
     let (_, _, dw, dh) = dst;
     if src.width == 0 || src.height == 0 || dw <= 0.0 || dh <= 0.0 || tint_rgba[3] <= 0.0 {
         return;
     }
     let required = src.width as usize * src.height as usize * 4;
-    if src.pixels.len() < required {
+    let dst_required = fb.height as usize * fb.width as usize * 4;
+    if src.pixels.len() < required || fb.bgra.len() < dst_required {
         return;
     }
     let sr = src_rect.clamp(src.width as i32, src.height as i32);
@@ -435,14 +496,14 @@ pub fn blit_sprite(
         && (tint_rgba[3] - 1.0).abs() < 1e-6;
 
     if rotation.abs() <= 1e-6 {
-        blit_sprite_unrotated(fb, src, sr, dst, flip_x, untinted, tint_rgba);
+        blit_sprite_unrotated(&mut fb, src, sr, dst, flip_x, untinted, tint_rgba);
     } else {
-        blit_sprite_rotated(fb, src, sr, dst, flip_x, rotation, untinted, tint_rgba);
+        blit_sprite_rotated(&mut fb, src, sr, dst, flip_x, rotation, untinted, tint_rgba);
     }
 }
 
 fn blit_sprite_unrotated(
-    fb: &mut CpuFramebuffer,
+    fb: &mut CpuCanvas<'_>,
     src: SpriteSource<'_>,
     sr: RectI32,
     dst: (f32, f32, f32, f32),
@@ -547,7 +608,7 @@ fn blit_sprite_unrotated(
 
 #[allow(clippy::too_many_arguments)]
 fn blit_sprite_rotated(
-    fb: &mut CpuFramebuffer,
+    fb: &mut CpuCanvas<'_>,
     src: SpriteSource<'_>,
     sr: RectI32,
     dst: (f32, f32, f32, f32),
@@ -708,15 +769,24 @@ impl CpuEguiRasterizer {
         }
     }
 
-    pub fn rasterize(
+    pub fn rasterize<'a>(
         &mut self,
-        fb: &mut CpuFramebuffer,
+        target: impl Into<CpuCanvas<'a>>,
         textures_delta: Option<&TexturesDelta>,
         paint_jobs: &[ClippedPrimitive],
         pixels_per_point: f32,
     ) {
+        let mut fb = target.into();
         if let Some(delta) = textures_delta {
             self.apply_textures_set(delta);
+        }
+
+        let required = fb.height as usize * fb.width as usize * 4;
+        if fb.bgra.len() < required {
+            if let Some(delta) = textures_delta {
+                self.free_textures(delta);
+            }
+            return;
         }
 
         let ppp = pixels_per_point.max(0.01);
@@ -749,7 +819,7 @@ impl CpuEguiRasterizer {
                 continue;
             }
 
-            self.rasterize_mesh(fb, mesh, clip, ppp);
+            self.rasterize_mesh(&mut fb, mesh, clip, ppp);
             fb.mark_dirty(mesh_bounds);
         }
 
@@ -758,7 +828,7 @@ impl CpuEguiRasterizer {
         }
     }
 
-    fn rasterize_mesh(&self, fb: &mut CpuFramebuffer, mesh: &Mesh, clip: RectI32, ppp: f32) {
+    fn rasterize_mesh(&self, fb: &mut CpuCanvas<'_>, mesh: &Mesh, clip: RectI32, ppp: f32) {
         let tex = self.textures.get(&mesh.texture_id);
         let is_default_tex = mesh.texture_id == TextureId::default();
         let verts = &mesh.vertices;
@@ -852,7 +922,7 @@ fn tri_area2(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
     (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
 }
 
-fn try_fast_solid_quad(fb: &mut CpuFramebuffer, qv: &[Vertex; 6], clip: RectI32, ppp: f32) -> bool {
+fn try_fast_solid_quad(fb: &mut CpuCanvas<'_>, qv: &[Vertex; 6], clip: RectI32, ppp: f32) -> bool {
     let c = qv[0].color;
     if qv.iter().any(|v| v.color != c || !is_white_uv(v.uv)) {
         return false;
@@ -917,7 +987,7 @@ fn try_fast_solid_quad(fb: &mut CpuFramebuffer, qv: &[Vertex; 6], clip: RectI32,
 }
 
 fn try_fast_textured_quad(
-    fb: &mut CpuFramebuffer,
+    fb: &mut CpuCanvas<'_>,
     qi: &[usize; 6],
     verts: &[Vertex],
     tex: &CpuUiTexture,
@@ -1016,7 +1086,7 @@ fn is_top_left_edge(ax: f32, ay: f32, bx: f32, by: f32) -> bool {
 }
 
 fn rasterize_triangle_untextured(
-    fb: &mut CpuFramebuffer,
+    fb: &mut CpuCanvas<'_>,
     v0: Vertex,
     mut v1: Vertex,
     mut v2: Vertex,
@@ -1113,7 +1183,7 @@ fn rasterize_triangle_untextured(
 }
 
 fn rasterize_triangle_textured(
-    fb: &mut CpuFramebuffer,
+    fb: &mut CpuCanvas<'_>,
     v0: Vertex,
     mut v1: Vertex,
     mut v2: Vertex,
@@ -1355,60 +1425,445 @@ fn sample_texture(tex: &CpuUiTexture, u: f32, v: f32, filter: TextureFilter) -> 
     }
 }
 
-struct CpuSpriteBank {
-    ellipse: CpuSprite,
-    seal: HashMap<String, CpuSprite>,
-    friends: HashMap<String, CpuSprite>,
-    props: HashMap<String, CpuSprite>,
-    accessories: HashMap<String, CpuSprite>,
-    decor: HashMap<String, CpuSprite>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldSpriteId<'a> {
+    Decor(&'a str),
+    Ellipse,
+    Friend(&'static str, &'static str),
+    Prop(&'static str),
+    Seal(&'a str),
+    Accessory(&'a str),
 }
 
-impl CpuSpriteBank {
-    fn from_assets(assets: &SpriteAssets) -> Self {
-        Self {
-            ellipse: CpuSprite::from_loaded(&assets.ellipse),
-            seal: assets
-                .seal
-                .iter()
-                .map(|(k, img)| (k.clone(), CpuSprite::from_loaded(img)))
-                .collect(),
-            friends: assets
-                .friends
-                .iter()
-                .map(|(k, img)| (k.clone(), CpuSprite::from_loaded(img)))
-                .collect(),
-            props: assets
-                .props
-                .iter()
-                .map(|(k, img)| (k.clone(), CpuSprite::from_loaded(img)))
-                .collect(),
-            accessories: assets
-                .accessories
-                .iter()
-                .map(|(k, img)| (k.clone(), CpuSprite::from_loaded(img)))
-                .collect(),
-            decor: assets
-                .decor
-                .iter()
-                .map(|(k, img)| (k.clone(), CpuSprite::from_loaded(img)))
-                .collect(),
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorldDrawOp<'a> {
+    Sprite {
+        sprite: WorldSpriteId<'a>,
+        src_rect: RectI32,
+        dst: (f32, f32, f32, f32),
+        flip_x: bool,
+        rotation: f32,
+        tint_rgba: [f32; 4],
+    },
+    SolidRect {
+        dst: (f32, f32, f32, f32),
+        bgra: [u8; 4],
+    },
+}
+
+pub fn lookup_world_sprite<'a>(
+    assets: &'a SpriteAssets,
+    id: WorldSpriteId<'_>,
+) -> Option<&'a LoadedImage> {
+    match id {
+        WorldSpriteId::Decor(name) => assets.decor.get(name),
+        WorldSpriteId::Ellipse => Some(&assets.ellipse),
+        WorldSpriteId::Friend(species, clip) => assets.friend_image(species, clip),
+        WorldSpriteId::Prop(name) => assets.props.get(name),
+        WorldSpriteId::Seal(clip) => assets.seal.get(clip),
+        WorldSpriteId::Accessory(name) => assets.accessories.get(name),
+    }
+}
+
+pub fn collect_world_draws<'a>(
+    input: &WorldRenderInput<'a>,
+    assets: &'a SpriteAssets,
+    mut emit: impl FnMut(WorldDrawOp<'a>),
+) {
+    let ground_y = f64::from(input.height) - 4.0;
+
+    // 1. Decor
+    for d in &input.decor.list {
+        let Some(sprite) = assets.decor.get(&d.id) else {
+            continue;
+        };
+        let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
+        if d.is_bunting() {
+            for (tx, ty, tile) in d.bunting_tiles(f64::from(input.width)) {
+                emit(WorldDrawOp::Sprite {
+                    sprite: WorldSpriteId::Decor(&d.id),
+                    src_rect: full,
+                    dst: (tx as f32, ty as f32, tile as f32, tile as f32),
+                    flip_x: false,
+                    rotation: 0.0,
+                    tint_rgba: [1.0, 1.0, 1.0, 1.0],
+                });
+            }
+        } else {
+            let y = d.y(ground_y);
+            emit(WorldDrawOp::Sprite {
+                sprite: WorldSpriteId::Decor(&d.id),
+                src_rect: full,
+                dst: (
+                    d.x.round() as f32,
+                    y.round() as f32,
+                    d.w() as f32,
+                    d.h() as f32,
+                ),
+                flip_x: false,
+                rotation: 0.0,
+                tint_rgba: [1.0, 1.0, 1.0, 1.0],
+            });
         }
+    }
+
+    // 2. Ground shadow ellipses (pet + friends)
+    let ellipse_full = RectI32::new(
+        0,
+        0,
+        assets.ellipse.width as i32,
+        assets.ellipse.height as i32,
+    );
+    {
+        let s = f64::from(input.pet.scale);
+        let feet = input.pet.y + FEET * s;
+        let lift = (ground_y - feet).max(0.0);
+        let alpha = (0.26 - lift / 900.0).max(0.06) as f32;
+        let rx = (15.0 * s * (1.0 - lift / 700.0).max(0.45)) as f32;
+        let ry = (3.0 * s) as f32;
+        let cx = input.pet.center_x() as f32;
+        let cy = (ground_y - 2.0) as f32;
+        emit(WorldDrawOp::Sprite {
+            sprite: WorldSpriteId::Ellipse,
+            src_rect: ellipse_full,
+            dst: (cx - rx, cy - ry, rx * 2.0, ry * 2.0),
+            flip_x: false,
+            rotation: 0.0,
+            tint_rgba: [SHADOW_R, SHADOW_G, SHADOW_B, alpha],
+        });
+
+        for friend in &input.friends.list {
+            let frx = (friend.w * 0.3) as f32;
+            let fry = 3.0_f32;
+            let fcx = friend.center_x() as f32;
+            let fcy = (friend.ground_y - 1.0) as f32;
+            emit(WorldDrawOp::Sprite {
+                sprite: WorldSpriteId::Ellipse,
+                src_rect: ellipse_full,
+                dst: (fcx - frx, fcy - fry, frx * 2.0, fry * 2.0),
+                flip_x: false,
+                rotation: 0.0,
+                tint_rgba: [SHADOW_R, SHADOW_G, SHADOW_B, 0.18],
+            });
+        }
+    }
+
+    // 3. Friends sprites
+    for friend in &input.friends.list {
+        let species = friend.species.as_str();
+        let clip = friend.active_clip_name();
+        if assets.friend_image(species, clip).is_none() {
+            continue;
+        }
+        let Some(rect) = friend.frame_rect() else {
+            continue;
+        };
+        emit(WorldDrawOp::Sprite {
+            sprite: WorldSpriteId::Friend(species, clip),
+            src_rect: RectI32::new(rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32),
+            dst: (
+                friend.x.round() as f32,
+                friend.y().round() as f32,
+                friend.w as f32,
+                friend.h as f32,
+            ),
+            flip_x: friend.dir < 0,
+            rotation: 0.0,
+            tint_rgba: [1.0, 1.0, 1.0, 1.0],
+        });
+    }
+
+    // 4. Ball & fish toys
+    if let Some(ball) = input.ball {
+        if let Some(sprite) = assets.props.get("ball") {
+            let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
+            emit(WorldDrawOp::Sprite {
+                sprite: WorldSpriteId::Prop("ball"),
+                src_rect: full,
+                dst: (
+                    ball.x.round() as f32,
+                    ball.y.round() as f32,
+                    ball.w() as f32,
+                    ball.h() as f32,
+                ),
+                flip_x: false,
+                rotation: 0.0,
+                tint_rgba: [1.0, 1.0, 1.0, 1.0],
+            });
+        }
+    }
+    if let Some(fish) = input.fish {
+        if let Some(sprite) = assets.props.get("fish") {
+            let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
+            emit(WorldDrawOp::Sprite {
+                sprite: WorldSpriteId::Prop("fish"),
+                src_rect: full,
+                dst: (
+                    fish.x.round() as f32,
+                    fish.y.round() as f32,
+                    fish.w() as f32,
+                    fish.h() as f32,
+                ),
+                flip_x: false,
+                rotation: 0.0,
+                tint_rgba: [1.0, 1.0, 1.0, 1.0],
+            });
+        }
+    }
+
+    // 5 & 6. Pet clip frame + equipped accessories in slot order
+    let px = input.pet.x.round() as f32;
+    let py = input.pet.y.round() as f32;
+    let size = input.pet.box_w() as f32;
+    let flip_x = input.pet.facing < 0;
+    let clip_name = input.pet.anim.clip_name().unwrap_or("idle");
+    if let (true, Some(rect)) = (
+        assets.seal.contains_key(clip_name),
+        input.pet.anim.frame_rect(),
+    ) {
+        emit(WorldDrawOp::Sprite {
+            sprite: WorldSpriteId::Seal(clip_name),
+            src_rect: RectI32::new(rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32),
+            dst: (px, py, size, size),
+            flip_x,
+            rotation: 0.0,
+            tint_rgba: [1.0, 1.0, 1.0, 1.0],
+        });
+    }
+
+    for acc_id in input.pet.equipped.values() {
+        if let Some(sprite) = assets.accessories.get(acc_id) {
+            let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
+            emit(WorldDrawOp::Sprite {
+                sprite: WorldSpriteId::Accessory(acc_id),
+                src_rect: full,
+                dst: (px, py, size, size),
+                flip_x,
+                rotation: 0.0,
+                tint_rgba: [1.0, 1.0, 1.0, 1.0],
+            });
+        }
+    }
+
+    // 7. Minigame items & HUD bar
+    if input.minigame.active {
+        for item in &input.minigame.items {
+            match item.mode {
+                MiniGameMode::FishCatch => {
+                    if let Some(sprite) = assets.props.get("fish") {
+                        let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
+                        emit(WorldDrawOp::Sprite {
+                            sprite: WorldSpriteId::Prop("fish"),
+                            src_rect: full,
+                            dst: (item.x as f32, item.y as f32, item.w as f32, item.h as f32),
+                            flip_x: false,
+                            rotation: item.rot as f32,
+                            tint_rgba: [1.0, 1.0, 1.0, 1.0],
+                        });
+                    }
+                }
+                MiniGameMode::BubblePop => {
+                    if let Some(sprite) = assets.props.get("bubble") {
+                        let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
+                        emit(WorldDrawOp::Sprite {
+                            sprite: WorldSpriteId::Prop("bubble"),
+                            src_rect: full,
+                            dst: (
+                                item.x.round() as f32,
+                                item.y.round() as f32,
+                                item.w as f32,
+                                item.h as f32,
+                            ),
+                            flip_x: false,
+                            rotation: 0.0,
+                            tint_rgba: [1.0, 1.0, 1.0, 0.9],
+                        });
+                    }
+                }
+            }
+        }
+
+        let hud_w = 240.0_f32.min((input.width - 24.0).max(40.0));
+        let hud_x = ((input.width - hud_w) * 0.5).round();
+        let hud_y = 14.0_f32;
+        let hud_h = 26.0_f32;
+
+        let bg_a = (0.82_f32 * 255.0).round() as u8;
+        let premul_c = |c: u8| -> u8 { ((u16::from(c) * u16::from(bg_a) + 127) / 255) as u8 };
+        emit(WorldDrawOp::SolidRect {
+            dst: (hud_x, hud_y, hud_w, hud_h),
+            bgra: [premul_c(31), premul_c(22), premul_c(16), bg_a],
+        });
+
+        let border = [0xa8, 0x8a, 0x6d, 255];
+        for (bx, by, bw, bh) in [
+            (hud_x, hud_y, hud_w, 2.0),
+            (hud_x, hud_y + hud_h - 2.0, hud_w, 2.0),
+            (hud_x, hud_y + 2.0, 2.0, hud_h - 4.0),
+            (hud_x + hud_w - 2.0, hud_y + 2.0, 2.0, hud_h - 4.0),
+        ] {
+            emit(WorldDrawOp::SolidRect {
+                dst: (bx, by, bw, bh),
+                bgra: border,
+            });
+        }
+
+        let bar_w = (hud_w - 12.0).max(1.0);
+        emit(WorldDrawOp::SolidRect {
+            dst: (hud_x + 6.0, hud_y + 22.0, bar_w, 3.0),
+            bgra: [0x5c, 0x46, 0x33, 255],
+        });
+
+        let pct = (input.minigame.time / MINIGAME_DURATION).clamp(0.0, 1.0) as f32;
+        let fill_bgra = if input.minigame.time < 6.0 {
+            [0xa8, 0x8a, 0xff, 255]
+        } else {
+            [0x66, 0xd1, 0xff, 255]
+        };
+        emit(WorldDrawOp::SolidRect {
+            dst: (hud_x + 6.0, hud_y + 22.0, bar_w * pct, 3.0),
+            bgra: fill_bgra,
+        });
     }
 }
 
 pub struct CpuWorldRenderer {
-    pub fb: CpuFramebuffer,
     pub egui: CpuEguiRasterizer,
-    bank: CpuSpriteBank,
+    pub dirty: CpuDirtyState,
+    assets: Arc<SpriteAssets>,
 }
 
 impl CpuWorldRenderer {
+    pub fn new(assets: Arc<SpriteAssets>) -> Self {
+        Self {
+            egui: CpuEguiRasterizer::new(),
+            dirty: CpuDirtyState::new(),
+            assets,
+        }
+    }
+
+    pub fn from_assets(assets: &SpriteAssets) -> Self {
+        Self::new(Arc::new(assets.clone()))
+    }
+
+    pub fn assets(&self) -> &SpriteAssets {
+        &self.assets
+    }
+
+    pub fn reset_dirty(&mut self) {
+        self.dirty.clear();
+    }
+
+    pub fn apply_egui_textures(&mut self, delta: &TexturesDelta) {
+        self.egui.apply_textures_set(delta);
+        self.egui.free_textures(delta);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_into(
+        &mut self,
+        width: u32,
+        height: u32,
+        bgra: &mut [u8],
+        input: &WorldRenderInput<'_>,
+        textures_delta: Option<&TexturesDelta>,
+        paint_jobs: &[ClippedPrimitive],
+        pixels_per_point: f32,
+    ) -> Option<RectI32> {
+        let mut dirty = std::mem::take(&mut self.dirty);
+        let res = {
+            let mut canvas = CpuCanvas::new(width, height, bgra, &mut dirty);
+            self.render_to_canvas(
+                &mut canvas,
+                input,
+                textures_delta,
+                paint_jobs,
+                pixels_per_point,
+            )
+        };
+        self.dirty = dirty;
+        res
+    }
+
+    pub fn render_to_canvas(
+        &mut self,
+        canvas: &mut CpuCanvas<'_>,
+        input: &WorldRenderInput<'_>,
+        textures_delta: Option<&TexturesDelta>,
+        paint_jobs: &[ClippedPrimitive],
+        pixels_per_point: f32,
+    ) -> Option<RectI32> {
+        canvas.begin_frame();
+        self.draw_world_canvas(canvas, input);
+        if textures_delta.is_some() || !paint_jobs.is_empty() {
+            let sub = CpuCanvas::new(canvas.width, canvas.height, canvas.bgra, canvas.dirty);
+            self.egui
+                .rasterize(sub, textures_delta, paint_jobs, pixels_per_point);
+        }
+        canvas.end_frame()
+    }
+
+    fn draw_world_canvas(&self, canvas: &mut CpuCanvas<'_>, input: &WorldRenderInput<'_>) {
+        let sx = canvas.width as f32 / input.width.max(1.0);
+        let sy = canvas.height as f32 / input.height.max(1.0);
+        let scale_rect = |(x, y, w, h): (f32, f32, f32, f32)| (x * sx, y * sy, w * sx, h * sy);
+
+        collect_world_draws(input, &self.assets, |op| match op {
+            WorldDrawOp::Sprite {
+                sprite,
+                src_rect,
+                dst,
+                flip_x,
+                rotation,
+                tint_rgba,
+            } => {
+                if let Some(img) = lookup_world_sprite(&self.assets, sprite) {
+                    let sub =
+                        CpuCanvas::new(canvas.width, canvas.height, canvas.bgra, canvas.dirty);
+                    blit_sprite(
+                        sub,
+                        SpriteSource::from_loaded_image(img),
+                        src_rect,
+                        scale_rect(dst),
+                        flip_x,
+                        rotation,
+                        tint_rgba,
+                    );
+                }
+            }
+            WorldDrawOp::SolidRect { dst, bgra } => {
+                fill_world_rect(canvas, scale_rect(dst), bgra);
+            }
+        });
+    }
+}
+
+fn fill_world_rect(canvas: &mut CpuCanvas<'_>, rect: (f32, f32, f32, f32), bgra: [u8; 4]) {
+    let (x, y, w, h) = rect;
+    if w <= 0.0 || h <= 0.0 || bgra[3] == 0 {
+        return;
+    }
+    let x0 = (x - 0.5).ceil() as i32;
+    let x1 = (x + w - 0.5).ceil() as i32;
+    let y0 = (y - 0.5).ceil() as i32;
+    let y1 = (y + h - 0.5).ceil() as i32;
+    let r = RectI32::new(x0, y0, x1 - x0, y1 - y0).clamp(canvas.width as i32, canvas.height as i32);
+    if !r.is_empty() {
+        canvas.fill_solid_bgra_clipped(r, bgra);
+        canvas.mark_dirty(r);
+    }
+}
+
+pub struct CpuOffscreenBuffer {
+    pub renderer: CpuWorldRenderer,
+    pub fb: CpuFramebuffer,
+}
+
+impl CpuOffscreenBuffer {
     pub fn new(assets: &SpriteAssets, width: u32, height: u32) -> Self {
         Self {
+            renderer: CpuWorldRenderer::from_assets(assets),
             fb: CpuFramebuffer::new(width, height),
-            egui: CpuEguiRasterizer::new(),
-            bank: CpuSpriteBank::from_assets(assets),
         }
     }
 
@@ -1439,303 +1894,13 @@ impl CpuWorldRenderer {
         paint_jobs: &[ClippedPrimitive],
         pixels_per_point: f32,
     ) -> Option<RectI32> {
-        self.fb.begin_frame();
-        self.draw_world(input);
-        if textures_delta.is_some() || !paint_jobs.is_empty() {
-            self.egui
-                .rasterize(&mut self.fb, textures_delta, paint_jobs, pixels_per_point);
-        }
-        self.fb.end_frame()
-    }
-
-    fn draw_world(&mut self, input: &WorldRenderInput<'_>) {
-        let sx = self.fb.width as f32 / input.width.max(1.0);
-        let sy = self.fb.height as f32 / input.height.max(1.0);
-        let scale_rect = |x: f32, y: f32, w: f32, h: f32| (x * sx, y * sy, w * sx, h * sy);
-        let ground_y = f64::from(input.height) - 4.0;
-
-        // 1. Decor
-        for d in &input.decor.list {
-            let Some(sprite) = self.bank.decor.get(&d.id) else {
-                continue;
-            };
-            let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
-            if d.is_bunting() {
-                for (tx, ty, tile) in d.bunting_tiles(f64::from(input.width)) {
-                    blit_sprite(
-                        &mut self.fb,
-                        sprite.as_source(),
-                        full,
-                        scale_rect(tx as f32, ty as f32, tile as f32, tile as f32),
-                        false,
-                        0.0,
-                        [1.0, 1.0, 1.0, 1.0],
-                    );
-                }
-            } else {
-                let y = d.y(ground_y);
-                blit_sprite(
-                    &mut self.fb,
-                    sprite.as_source(),
-                    full,
-                    scale_rect(
-                        d.x.round() as f32,
-                        y.round() as f32,
-                        d.w() as f32,
-                        d.h() as f32,
-                    ),
-                    false,
-                    0.0,
-                    [1.0, 1.0, 1.0, 1.0],
-                );
-            }
-        }
-
-        // 2. Ground shadow ellipses (pet + friends)
-        let ellipse_full = RectI32::new(
-            0,
-            0,
-            self.bank.ellipse.width as i32,
-            self.bank.ellipse.height as i32,
-        );
-        {
-            let s = f64::from(input.pet.scale);
-            let feet = input.pet.y + FEET * s;
-            let lift = (ground_y - feet).max(0.0);
-            let alpha = (0.26 - lift / 900.0).max(0.06) as f32;
-            let rx = (15.0 * s * (1.0 - lift / 700.0).max(0.45)) as f32;
-            let ry = (3.0 * s) as f32;
-            let cx = input.pet.center_x() as f32;
-            let cy = (ground_y - 2.0) as f32;
-            blit_sprite(
-                &mut self.fb,
-                self.bank.ellipse.as_source(),
-                ellipse_full,
-                scale_rect(cx - rx, cy - ry, rx * 2.0, ry * 2.0),
-                false,
-                0.0,
-                [SHADOW_R, SHADOW_G, SHADOW_B, alpha],
-            );
-
-            for friend in &input.friends.list {
-                let frx = (friend.w * 0.3) as f32;
-                let fry = 3.0_f32;
-                let fcx = friend.center_x() as f32;
-                let fcy = (friend.ground_y - 1.0) as f32;
-                blit_sprite(
-                    &mut self.fb,
-                    self.bank.ellipse.as_source(),
-                    ellipse_full,
-                    scale_rect(fcx - frx, fcy - fry, frx * 2.0, fry * 2.0),
-                    false,
-                    0.0,
-                    [SHADOW_R, SHADOW_G, SHADOW_B, 0.18],
-                );
-            }
-        }
-
-        // 3. Friends sprites
-        for friend in &input.friends.list {
-            let key = format!("{}_{}", friend.species.as_str(), friend.active_clip_name());
-            let Some(sprite) = self.bank.friends.get(&key) else {
-                continue;
-            };
-            let Some(rect) = friend.frame_rect() else {
-                continue;
-            };
-            blit_sprite(
-                &mut self.fb,
-                sprite.as_source(),
-                RectI32::new(rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32),
-                scale_rect(
-                    friend.x.round() as f32,
-                    friend.y().round() as f32,
-                    friend.w as f32,
-                    friend.h as f32,
-                ),
-                friend.dir < 0,
-                0.0,
-                [1.0, 1.0, 1.0, 1.0],
-            );
-        }
-
-        // 4. Ball & fish toys
-        if let Some(ball) = input.ball {
-            if let Some(sprite) = self.bank.props.get("ball") {
-                let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
-                blit_sprite(
-                    &mut self.fb,
-                    sprite.as_source(),
-                    full,
-                    scale_rect(
-                        ball.x.round() as f32,
-                        ball.y.round() as f32,
-                        ball.w() as f32,
-                        ball.h() as f32,
-                    ),
-                    false,
-                    0.0,
-                    [1.0, 1.0, 1.0, 1.0],
-                );
-            }
-        }
-        if let Some(fish) = input.fish {
-            if let Some(sprite) = self.bank.props.get("fish") {
-                let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
-                blit_sprite(
-                    &mut self.fb,
-                    sprite.as_source(),
-                    full,
-                    scale_rect(
-                        fish.x.round() as f32,
-                        fish.y.round() as f32,
-                        fish.w() as f32,
-                        fish.h() as f32,
-                    ),
-                    false,
-                    0.0,
-                    [1.0, 1.0, 1.0, 1.0],
-                );
-            }
-        }
-
-        // 5 & 6. Pet clip frame + equipped accessories in slot order
-        let px = input.pet.x.round() as f32;
-        let py = input.pet.y.round() as f32;
-        let size = input.pet.box_w() as f32;
-        let flip_x = input.pet.facing < 0;
-        let clip_name = input.pet.anim.clip_name().unwrap_or("idle");
-        if let (Some(sprite), Some(rect)) =
-            (self.bank.seal.get(clip_name), input.pet.anim.frame_rect())
-        {
-            blit_sprite(
-                &mut self.fb,
-                sprite.as_source(),
-                RectI32::new(rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32),
-                scale_rect(px, py, size, size),
-                flip_x,
-                0.0,
-                [1.0, 1.0, 1.0, 1.0],
-            );
-        }
-
-        for acc_id in input.pet.equipped.values() {
-            if let Some(sprite) = self.bank.accessories.get(acc_id) {
-                let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
-                blit_sprite(
-                    &mut self.fb,
-                    sprite.as_source(),
-                    full,
-                    scale_rect(px, py, size, size),
-                    flip_x,
-                    0.0,
-                    [1.0, 1.0, 1.0, 1.0],
-                );
-            }
-        }
-
-        // 7. Minigame items & HUD bar
-        if input.minigame.active {
-            for item in &input.minigame.items {
-                match item.mode {
-                    MiniGameMode::FishCatch => {
-                        if let Some(sprite) = self.bank.props.get("fish") {
-                            let full =
-                                RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
-                            blit_sprite(
-                                &mut self.fb,
-                                sprite.as_source(),
-                                full,
-                                scale_rect(
-                                    item.x as f32,
-                                    item.y as f32,
-                                    item.w as f32,
-                                    item.h as f32,
-                                ),
-                                false,
-                                item.rot as f32,
-                                [1.0, 1.0, 1.0, 1.0],
-                            );
-                        }
-                    }
-                    MiniGameMode::BubblePop => {
-                        if let Some(sprite) = self.bank.props.get("bubble") {
-                            let full =
-                                RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
-                            blit_sprite(
-                                &mut self.fb,
-                                sprite.as_source(),
-                                full,
-                                scale_rect(
-                                    item.x.round() as f32,
-                                    item.y.round() as f32,
-                                    item.w as f32,
-                                    item.h as f32,
-                                ),
-                                false,
-                                0.0,
-                                [1.0, 1.0, 1.0, 0.9],
-                            );
-                        }
-                    }
-                }
-            }
-
-            let hud_w = 240.0_f32.min((input.width - 24.0).max(40.0));
-            let hud_x = ((input.width - hud_w) * 0.5).round();
-            let hud_y = 14.0_f32;
-            let hud_h = 26.0_f32;
-
-            let bg_a = (0.82_f32 * 255.0).round() as u8;
-            let premul_c = |c: u8| -> u8 { ((u16::from(c) * u16::from(bg_a) + 127) / 255) as u8 };
-            self.fill_world_rect(
-                scale_rect(hud_x, hud_y, hud_w, hud_h),
-                [premul_c(31), premul_c(22), premul_c(16), bg_a],
-            );
-
-            let border = [0xa8, 0x8a, 0x6d, 255];
-            for (bx, by, bw, bh) in [
-                (hud_x, hud_y, hud_w, 2.0),
-                (hud_x, hud_y + hud_h - 2.0, hud_w, 2.0),
-                (hud_x, hud_y + 2.0, 2.0, hud_h - 4.0),
-                (hud_x + hud_w - 2.0, hud_y + 2.0, 2.0, hud_h - 4.0),
-            ] {
-                self.fill_world_rect(scale_rect(bx, by, bw, bh), border);
-            }
-
-            let bar_w = (hud_w - 12.0).max(1.0);
-            self.fill_world_rect(
-                scale_rect(hud_x + 6.0, hud_y + 22.0, bar_w, 3.0),
-                [0x5c, 0x46, 0x33, 255],
-            );
-
-            let pct = (input.minigame.time / MINIGAME_DURATION).clamp(0.0, 1.0) as f32;
-            let fill_bgra = if input.minigame.time < 6.0 {
-                [0xa8, 0x8a, 0xff, 255]
-            } else {
-                [0x66, 0xd1, 0xff, 255]
-            };
-            self.fill_world_rect(
-                scale_rect(hud_x + 6.0, hud_y + 22.0, bar_w * pct, 3.0),
-                fill_bgra,
-            );
-        }
-    }
-
-    fn fill_world_rect(&mut self, rect: (f32, f32, f32, f32), bgra: [u8; 4]) {
-        let (x, y, w, h) = rect;
-        if w <= 0.0 || h <= 0.0 || bgra[3] == 0 {
-            return;
-        }
-        let x0 = (x - 0.5).ceil() as i32;
-        let x1 = (x + w - 0.5).ceil() as i32;
-        let y0 = (y - 0.5).ceil() as i32;
-        let y1 = (y + h - 0.5).ceil() as i32;
-        let r = RectI32::new(x0, y0, x1 - x0, y1 - y0)
-            .clamp(self.fb.width as i32, self.fb.height as i32);
-        if !r.is_empty() {
-            self.fb.fill_solid_bgra_clipped(r, bgra);
-            self.fb.mark_dirty(r);
-        }
+        let mut canvas = self.fb.as_canvas();
+        self.renderer.render_to_canvas(
+            &mut canvas,
+            input,
+            textures_delta,
+            paint_jobs,
+            pixels_per_point,
+        )
     }
 }

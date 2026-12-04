@@ -12,8 +12,9 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, UpdateLayeredWindowIndirect, HMENU, ULW_ALPHA,
-    UPDATELAYEREDWINDOWINFO, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetWindowLongPtrW, UpdateLayeredWindowIndirect, GWL_EXSTYLE,
+    GWL_STYLE, HMENU, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_POPUP,
 };
 
 use crate::win32_window::RectPx;
@@ -118,6 +119,10 @@ impl LayeredSurface {
         self.height
     }
 
+    pub fn needs_full_present(&self) -> bool {
+        self.needs_full_present.get()
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         let w = width.max(1);
         let h = height.max(1);
@@ -200,9 +205,12 @@ impl LayeredSurface {
 
         let ok = unsafe { UpdateLayeredWindowIndirect(hwnd, &info) }.as_bool();
         if !ok {
+            let err = io::Error::last_os_error();
+            let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+            let st = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
             return Err(format!(
-                "UpdateLayeredWindowIndirect failed: {}",
-                io::Error::last_os_error()
+                "UpdateLayeredWindowIndirect failed: {err} (hwnd={:?}, ex_style=0x{ex:x}, style=0x{st:x}, dst=({win_x},{win_y}), size={}x{}, dirty={dirty_rect:?})",
+                hwnd.0, self.width, self.height
             ));
         }
 

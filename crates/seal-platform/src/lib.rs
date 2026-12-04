@@ -22,6 +22,6 @@ pub use win32_ambient::{ambient_snapshot, local_time_hms};
 pub use win32_layered::{HiddenLayeredWindow, LayeredSurface};
 pub use win32_window::{
     configure_overlay_window, cursor_pos_relative, hwnd_from_window, set_always_on_top,
-    set_click_through, set_layered_style, work_area, RectPx,
+    set_click_through, set_layered_style, set_overlay_visible, work_area, RectPx,
 };
 pub use windows::Win32::Foundation::HWND;

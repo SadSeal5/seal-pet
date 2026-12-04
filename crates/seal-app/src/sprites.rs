@@ -9,20 +9,26 @@ use winit::window::Icon;
 pub struct LoadedImage {
     pub width: u32,
     pub height: u32,
-    pub premul_rgba: Vec<u8>,
+    pub premul_bgra: Vec<u8>,
 }
 
-pub fn premultiply_rgba(rgba: &mut [u8]) {
-    for px in rgba.as_chunks_mut::<4>().0 {
+pub fn premultiply_rgba_to_bgra(pixels: &mut [u8]) {
+    for px in pixels.as_chunks_mut::<4>().0 {
+        let r = px[0];
+        let g = px[1];
+        let b = px[2];
         let a = u16::from(px[3]);
         if a == 0 {
             px[0] = 0;
             px[1] = 0;
             px[2] = 0;
         } else if a < 255 {
-            px[0] = ((u16::from(px[0]) * a + 127) / 255) as u8;
-            px[1] = ((u16::from(px[1]) * a + 127) / 255) as u8;
-            px[2] = ((u16::from(px[2]) * a + 127) / 255) as u8;
+            px[0] = ((u16::from(b) * a + 127) / 255) as u8;
+            px[1] = ((u16::from(g) * a + 127) / 255) as u8;
+            px[2] = ((u16::from(r) * a + 127) / 255) as u8;
+        } else {
+            px[0] = b;
+            px[2] = r;
         }
     }
 }
@@ -32,12 +38,12 @@ pub fn load_png_premul(path: &Path) -> Result<LoadedImage, String> {
         .map_err(|e| format!("failed to load {}: {e}", path.display()))?
         .into_rgba8();
     let (width, height) = img.dimensions();
-    let mut premul_rgba = img.into_raw();
-    premultiply_rgba(&mut premul_rgba);
+    let mut premul_bgra = img.into_raw();
+    premultiply_rgba_to_bgra(&mut premul_bgra);
     Ok(LoadedImage {
         width,
         height,
-        premul_rgba,
+        premul_bgra,
     })
 }
 
@@ -59,13 +65,13 @@ pub fn generate_white_pixel() -> LoadedImage {
     LoadedImage {
         width: 1,
         height: 1,
-        premul_rgba: vec![255, 255, 255, 255],
+        premul_bgra: vec![255, 255, 255, 255],
     }
 }
 
 pub fn generate_ellipse_mask(size: u32) -> LoadedImage {
     let dim = size.max(4);
-    let mut rgba = Vec::with_capacity((dim * dim * 4) as usize);
+    let mut bgra = Vec::with_capacity((dim * dim * 4) as usize);
     let edge = 2.0 / dim as f32;
     for py in 0..dim {
         let ny = ((py as f32 + 0.5) / dim as f32 - 0.5) * 2.0;
@@ -74,13 +80,13 @@ pub fn generate_ellipse_mask(size: u32) -> LoadedImage {
             let dist = (nx * nx + ny * ny).sqrt();
             let alpha = ((1.0 - dist) / edge + 0.5).clamp(0.0, 1.0);
             let a = (alpha * 255.0).round() as u8;
-            rgba.extend_from_slice(&[a, a, a, a]);
+            bgra.extend_from_slice(&[a, a, a, a]);
         }
     }
     LoadedImage {
         width: dim,
         height: dim,
-        premul_rgba: rgba,
+        premul_bgra: bgra,
     }
 }
 
@@ -119,6 +125,7 @@ pub fn resolve_assets_dir() -> Result<PathBuf, String> {
     Err("assets directory containing seal/atlas.json not found".to_owned())
 }
 
+#[derive(Debug, Clone)]
 pub struct SpriteAssets {
     pub seal_atlas: Atlas,
     pub friends_atlas: FriendsAtlas,
@@ -187,5 +194,27 @@ impl SpriteAssets {
             white: generate_white_pixel(),
             ellipse: generate_ellipse_mask(64),
         })
+    }
+
+    pub fn friend_image(&self, species: &str, clip: &str) -> Option<&LoadedImage> {
+        let static_key = match (species, clip) {
+            ("penguin", "idle") => Some("penguin_idle"),
+            ("penguin", "walk") => Some("penguin_walk"),
+            ("otter", "idle") => Some("otter_idle"),
+            ("otter", "walk") => Some("otter_walk"),
+            ("seagull", "idle") => Some("seagull_idle"),
+            ("seagull", "walk") => Some("seagull_walk"),
+            ("crab", "idle") => Some("crab_idle"),
+            ("crab", "walk") => Some("crab_walk"),
+            ("fish", "idle") => Some("fish_idle"),
+            ("fish", "walk") => Some("fish_walk"),
+            _ => None,
+        };
+        if let Some(k) = static_key {
+            self.friends.get(k)
+        } else {
+            let key = format!("{species}_{clip}");
+            self.friends.get(&key)
+        }
     }
 }
