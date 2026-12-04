@@ -9,7 +9,7 @@ use seal_app::cpu_renderer::{
 };
 use seal_app::interaction::{over_entity, should_be_interactive, InteractiveTracker};
 use seal_app::renderer::WorldRenderInput;
-use seal_app::sprites::{LoadedImage, SpriteAssets};
+use seal_app::sprites::{load_png_premul, load_window_icon, LoadedImage, SpriteAssets};
 use seal_core::world::decor::{BUNTING_SCALE, BUNTING_Y, DECOR_SPRITE};
 use seal_core::world::{
     DecorManager, FriendSpecies, FriendsAtlas, FriendsManager, MiniGame, MiniGameMode, Toy,
@@ -274,4 +274,33 @@ fn sprite_assets_load_all_manifests_and_pngs() {
     assert_eq!(assets.white.premul_bgra, vec![255, 255, 255, 255]);
     assert_eq!(assets.ellipse.width, 64);
     assert_eq!(assets.ellipse.premul_bgra.len(), 64 * 64 * 4);
+}
+
+#[test]
+fn embedded_assets_load_identically_without_disk_dir() {
+    let disk = SpriteAssets::load(&asset_path("../../assets")).expect("load disk assets");
+    let embedded = SpriteAssets::load_embedded().expect("load embedded assets");
+
+    assert!(seal_app::embedded_assets::ASSET_KEYS.len() >= 62);
+    assert!(seal_app::embedded_assets::get("tray.png").is_some());
+    assert!(seal_app::embedded_assets::get("icon.ico").is_some());
+    assert!(seal_app::embedded_assets::get("shop.json").is_some());
+    assert!(seal_app::embedded_assets::get("seal/atlas.json").is_some());
+    assert!(seal_app::embedded_assets::get("friends/friends.json").is_some());
+    assert!(load_window_icon(None).is_some());
+
+    let embedded_idle = load_png_premul(None, "seal/idle.png").expect("embedded idle.png");
+    let disk_idle = &disk.seal["idle"];
+    assert_eq!(embedded_idle.width, disk_idle.width);
+    assert_eq!(embedded_idle.height, disk_idle.height);
+    assert_eq!(embedded_idle.premul_bgra, disk_idle.premul_bgra);
+
+    assert_eq!(embedded.seal_atlas, disk.seal_atlas);
+    assert_eq!(embedded.friends_atlas, disk.friends_atlas);
+    assert_eq!(embedded.shop, disk.shop);
+    assert_eq!(embedded.seal.len(), disk.seal.len());
+    assert_eq!(embedded.friends.len(), disk.friends.len());
+    assert_eq!(embedded.props.len(), disk.props.len());
+    assert_eq!(embedded.accessories.len(), disk.accessories.len());
+    assert_eq!(embedded.decor.len(), disk.decor.len());
 }

@@ -6,6 +6,7 @@ use tray_icon::menu::{
 };
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::sprites::load_asset_bytes;
 use crate::ui::MenuCommand;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,10 +29,10 @@ pub fn format_tray_tooltip(dev_enabled: bool, state: Option<&RepoState>) -> Stri
     }
 }
 
-fn load_tray_icon(assets_dir: &Path) -> Result<Icon, String> {
-    let path = assets_dir.join("tray.png");
-    let img = image::open(&path)
-        .map_err(|e| format!("failed to open {}: {e}", path.display()))?
+fn load_tray_icon(assets_dir: Option<&Path>) -> Result<Icon, String> {
+    let bytes = load_asset_bytes(assets_dir, "tray.png")?;
+    let img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("failed to decode tray.png: {e}"))?
         .into_rgba8();
     let (w, h) = img.dimensions();
     Icon::from_rgba(img.into_raw(), w, h).map_err(|e| format!("invalid tray icon: {e}"))
@@ -47,7 +48,7 @@ pub struct TrayController {
 
 impl TrayController {
     pub fn new(
-        assets_dir: &Path,
+        assets_dir: Option<&Path>,
         dev_enabled: bool,
         dev_state: Option<&RepoState>,
         dnd: bool,

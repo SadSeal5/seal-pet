@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -54,8 +56,8 @@ fn now_unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn resolve_default_repo(assets_dir: &Path) -> String {
-    if let Some(root) = assets_dir.parent() {
+fn resolve_default_repo(assets_dir: Option<&Path>) -> String {
+    if let Some(root) = assets_dir.and_then(Path::parent) {
         if root.join(".git").exists() {
             return root.to_string_lossy().into_owned();
         }
@@ -227,7 +229,7 @@ fn compute_ui_fingerprint(
 }
 
 struct App {
-    assets_dir: PathBuf,
+    assets_dir: Option<PathBuf>,
     assets: Arc<SpriteAssets>,
     save_path: PathBuf,
     smoke: SmokeConfig,
@@ -289,7 +291,7 @@ struct App {
 }
 
 impl App {
-    fn new(assets_dir: PathBuf, assets: Arc<SpriteAssets>, smoke: SmokeConfig) -> Self {
+    fn new(assets_dir: Option<PathBuf>, assets: Arc<SpriteAssets>, smoke: SmokeConfig) -> Self {
         let wa = work_area();
         let w = f64::from(wa.width);
         let h = f64::from(wa.height);
@@ -314,7 +316,7 @@ impl App {
         let now = Instant::now();
 
         let dev_file = dev_config_path();
-        let default_repo = resolve_default_repo(&assets_dir);
+        let default_repo = resolve_default_repo(assets_dir.as_deref());
         let mut dev_store = DevStore::new(&dev_file, default_repo);
         let dev_config = dev_store.load();
 
@@ -1274,7 +1276,7 @@ impl ApplicationHandler for App {
             .with_drag_and_drop(false)
             .with_position(PhysicalPosition::new(wa.x, wa.y))
             .with_inner_size(PhysicalSize::new(wa.width as u32, wa.height as u32))
-            .with_window_icon(load_window_icon(&self.assets_dir));
+            .with_window_icon(load_window_icon(self.assets_dir.as_deref()));
 
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -1336,7 +1338,7 @@ impl ApplicationHandler for App {
 
         if !self.smoke.enabled {
             match TrayController::new(
-                &self.assets_dir,
+                self.assets_dir.as_deref(),
                 self.dev_config.enabled,
                 self.ui.dev.state.as_ref(),
                 self.dnd,
@@ -1348,10 +1350,15 @@ impl ApplicationHandler for App {
         }
 
         println!(
-            "[boot] W={:.0} H={:.0} scale_factor={:.2} backend=layered_dib clips={}",
+            "[boot] W={:.0} H={:.0} scale_factor={:.2} backend=layered_dib assets={} clips={}",
             self.logical_w,
             self.logical_h,
             self.scale_factor,
+            if self.assets_dir.is_some() {
+                "disk"
+            } else {
+                "embedded"
+            },
             self.assets.seal.len(),
         );
 
@@ -1647,14 +1654,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
 
-    let assets_dir = match resolve_assets_dir() {
-        Ok(dir) => dir,
-        Err(err) => {
-            eprintln!("error: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let assets = match SpriteAssets::load(&assets_dir) {
+    let assets_dir = resolve_assets_dir();
+    let assets = match SpriteAssets::load_or_embedded(assets_dir.as_deref()) {
         Ok(a) => Arc::new(a),
         Err(err) => {
             eprintln!("error: {err}");

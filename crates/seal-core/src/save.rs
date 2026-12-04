@@ -23,7 +23,8 @@ pub fn read_save(path: impl AsRef<Path>) -> Option<SaveData> {
         let Ok(text) = fs::read_to_string(candidate) else {
             continue;
         };
-        if let Ok(data) = serde_json::from_str::<SaveData>(&text) {
+        let clean = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
+        if let Ok(data) = serde_json::from_str::<SaveData>(clean) {
             return Some(data);
         }
     }
@@ -50,7 +51,10 @@ pub fn write_save(path: impl AsRef<Path>, data: &SaveData) -> Result<(), CoreErr
 
     if fs::read_to_string(target)
         .ok()
-        .and_then(|existing| serde_json::from_str::<SaveData>(&existing).ok())
+        .and_then(|existing| {
+            let clean = existing.strip_prefix('\u{FEFF}').unwrap_or(&existing);
+            serde_json::from_str::<SaveData>(clean).ok()
+        })
         .is_some()
     {
         let _ = fs::copy(target, &bak);
