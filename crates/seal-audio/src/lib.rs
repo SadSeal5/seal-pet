@@ -189,21 +189,84 @@ pub fn render_samples(cue: SoundCue, sample_rate: u32) -> Vec<f32> {
     out
 }
 
-struct DeviceOutput {
-    _stream: rodio::OutputStream,
-    handle: rodio::OutputStreamHandle,
+pub fn render_wav_bytes(cue: SoundCue, sample_rate: u32) -> Vec<u8> {
+    let samples = render_samples(cue, sample_rate);
+    let data_bytes = (samples.len() * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for s in samples {
+        let pcm = (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+        wav.extend_from_slice(&pcm.to_le_bytes());
+    }
+    wav
+}
+
+struct WavCache {
+    cues: [Vec<u8>; 6],
+}
+
+impl WavCache {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            cues: [
+                render_wav_bytes(SoundCue::Blip, sample_rate),
+                render_wav_bytes(SoundCue::Happy, sample_rate),
+                render_wav_bytes(SoundCue::Thud, sample_rate),
+                render_wav_bytes(SoundCue::Eat, sample_rate),
+                render_wav_bytes(SoundCue::Pop, sample_rate),
+                render_wav_bytes(SoundCue::Sad, sample_rate),
+            ],
+        }
+    }
+
+    fn get(&self, cue: SoundCue) -> &[u8] {
+        let idx = match cue {
+            SoundCue::Blip => 0,
+            SoundCue::Happy => 1,
+            SoundCue::Thud => 2,
+            SoundCue::Eat => 3,
+            SoundCue::Pop => 4,
+            SoundCue::Sad => 5,
+        };
+        &self.cues[idx]
+    }
 }
 
 pub struct AudioPlayer {
     muted: bool,
     sample_rate: u32,
-    output: Option<DeviceOutput>,
+    cache: Option<WavCache>,
     device_init_attempted: bool,
 }
 
 impl Default for AudioPlayer {
     fn default() -> Self {
         Self::new(false)
+    }
+}
+
+impl Drop for AudioPlayer {
+    fn drop(&mut self) {
+        if self.cache.is_some() {
+            unsafe {
+                let _ = windows::Win32::Media::Audio::PlaySoundW(
+                    windows::core::PCWSTR::null(),
+                    None,
+                    windows::Win32::Media::Audio::SND_PURGE,
+                );
+            }
+        }
     }
 }
 
@@ -216,7 +279,7 @@ impl AudioPlayer {
         Self {
             muted,
             sample_rate: sample_rate.max(1),
-            output: None,
+            cache: None,
             device_init_attempted: false,
         }
     }
@@ -228,7 +291,16 @@ impl AudioPlayer {
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
         if muted {
-            self.output = None;
+            if self.cache.is_some() {
+                unsafe {
+                    let _ = windows::Win32::Media::Audio::PlaySoundW(
+                        windows::core::PCWSTR::null(),
+                        None,
+                        windows::Win32::Media::Audio::SND_PURGE,
+                    );
+                }
+            }
+            self.cache = None;
             self.device_init_attempted = false;
         }
     }
@@ -238,24 +310,11 @@ impl AudioPlayer {
     }
 
     pub fn has_device(&self) -> bool {
-        self.output.is_some()
+        self.cache.is_some()
     }
 
     pub fn device_init_attempted(&self) -> bool {
         self.device_init_attempted
-    }
-
-    fn ensure_output(&mut self) -> Option<&rodio::OutputStreamHandle> {
-        if self.output.is_none() && !self.device_init_attempted {
-            self.device_init_attempted = true;
-            if let Ok((stream, handle)) = rodio::OutputStream::try_default() {
-                self.output = Some(DeviceOutput {
-                    _stream: stream,
-                    handle,
-                });
-            }
-        }
-        self.output.as_ref().map(|out| &out.handle)
     }
 
     pub fn play(&mut self, cue: SoundCue) -> bool {
@@ -263,12 +322,19 @@ impl AudioPlayer {
             return false;
         }
         let sample_rate = self.sample_rate;
-        let Some(handle) = self.ensure_output() else {
-            return false;
-        };
-        let samples = render_samples(cue, sample_rate);
-        let source = rodio::buffer::SamplesBuffer::new(1, sample_rate, samples);
-        handle.play_raw(source).is_ok()
+        self.device_init_attempted = true;
+        let cache = self.cache.get_or_insert_with(|| WavCache::new(sample_rate));
+        let bytes = cache.get(cue);
+        unsafe {
+            windows::Win32::Media::Audio::PlaySoundW(
+                windows::core::PCWSTR(bytes.as_ptr().cast()),
+                None,
+                windows::Win32::Media::Audio::SND_MEMORY
+                    | windows::Win32::Media::Audio::SND_ASYNC
+                    | windows::Win32::Media::Audio::SND_NODEFAULT,
+            )
+            .as_bool()
+        }
     }
 
     pub fn play_all(&mut self, cues: &[SoundCue]) -> usize {

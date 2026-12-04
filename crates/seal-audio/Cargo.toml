@@ -6,4 +6,4 @@ license.workspace = true
 
 [dependencies]
 seal-core = { path = "../seal-core" }
-rodio = { version = "0.19", default-features = false }
+windows = { version = "0.54", features = ["Win32_Foundation", "Win32_Media_Audio"] }

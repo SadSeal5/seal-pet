@@ -1,6 +1,8 @@
 use std::time::Instant;
 
-use seal_audio::{cue_duration_secs, render_samples, AudioPlayer, SoundCue, DEFAULT_SAMPLE_RATE};
+use seal_audio::{
+    cue_duration_secs, render_samples, render_wav_bytes, AudioPlayer, SoundCue, DEFAULT_SAMPLE_RATE,
+};
 
 const SR: u32 = DEFAULT_SAMPLE_RATE;
 
@@ -101,6 +103,21 @@ fn muted_player_is_noop_without_device_init() {
         0
     );
     assert!(!player.device_init_attempted());
+}
+
+#[test]
+fn wav_bytes_and_unmuted_play_do_not_crash() {
+    let wav = render_wav_bytes(SoundCue::Blip, SR);
+    assert_eq!(&wav[0..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+    assert_eq!(&wav[36..40], b"data");
+    let expected_samples = (0.06 * f64::from(SR)).round() as usize;
+    assert_eq!(wav.len(), 44 + expected_samples * 2);
+
+    let mut player = AudioPlayer::new(false);
+    let _ = player.play(SoundCue::Blip);
+    assert!(player.device_init_attempted());
+    assert!(player.has_device());
 }
 
 #[test]
