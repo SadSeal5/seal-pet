@@ -3,6 +3,7 @@ pub mod dev_server;
 pub mod dev_watcher;
 pub mod single_instance;
 pub mod win32_ambient;
+pub mod win32_layered;
 pub mod win32_window;
 
 pub use autostart::{
@@ -18,8 +19,9 @@ pub use dev_watcher::{
 };
 pub use single_instance::SingleInstance;
 pub use win32_ambient::{ambient_snapshot, local_time_hms};
+pub use win32_layered::{HiddenLayeredWindow, LayeredSurface};
 pub use win32_window::{
     configure_overlay_window, cursor_pos_relative, hwnd_from_window, set_always_on_top,
-    set_click_through, work_area, RectPx,
+    set_click_through, set_layered_style, work_area, RectPx,
 };
 pub use windows::Win32::Foundation::HWND;

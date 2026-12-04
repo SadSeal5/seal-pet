@@ -7,8 +7,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW,
     SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SM_CXSCREEN,
     SM_CYSCREEN, SPI_GETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
@@ -86,11 +86,10 @@ pub fn configure_overlay_window(hwnd: HWND) {
     }
 }
 
-pub fn set_click_through(hwnd: HWND, ignore: bool) {
+fn set_ex_style_flag(hwnd: HWND, flag: isize, enabled: bool) {
     unsafe {
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let flag = WS_EX_TRANSPARENT.0 as isize;
-        let next_style = if ignore {
+        let next_style = if enabled {
             ex_style | flag
         } else {
             ex_style & !flag
@@ -108,6 +107,14 @@ pub fn set_click_through(hwnd: HWND, ignore: bool) {
             );
         }
     }
+}
+
+pub fn set_click_through(hwnd: HWND, ignore: bool) {
+    set_ex_style_flag(hwnd, WS_EX_TRANSPARENT.0 as isize, ignore);
+}
+
+pub fn set_layered_style(hwnd: HWND, layered: bool) {
+    set_ex_style_flag(hwnd, WS_EX_LAYERED.0 as isize, layered);
 }
 
 pub fn set_always_on_top(hwnd: HWND, on: bool) {
