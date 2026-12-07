@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run workspace tests
+        shell: pwsh
+        run: cargo test --locked --release --workspace
+
+      - name: Build release binaries and installer
+        shell: pwsh
+        run: .\packaging\build-release.ps1
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $notes = @"
+          ## Fok $env:TAG_NAME (Native Rust)
+
+          Electron'dan saf Rust + Win32 ``UpdateLayeredWindowIndirect`` mimarisine geçiş sürümü.
+
+          ### Öne Çıkanlar
+          - **Düşük Bellek Tüketimi:** Boşta ~13 MB Private RAM (~19 MB aktif), sıfır GPU sürücü yükü.
+          - **Tek Dosya Portable:** Tüm 62 sprite/ikon dosyası ikiliye gömülü (`Fok-portable.exe` ~2.4 MB).
+          - **Tam Kayıt ve API Uyumluluğu:** ``%APPDATA%\seal-pet\save.json``, ``dev.json`` ve ``127.0.0.1:47654`` geliştirici sunucusu eski sürümlerle birebir uyumlu.
+          - **Win32 Ses Motoru:** Harici ses sürücüsü bağımlılığı olmadan ``PlaySoundW`` ile dahili sentez ses efektleri.
+          - Eski Electron v0.2.2 sürümü ``legacy-electron`` dalında korunmaktadır.
+          "@
+          $files = Get-ChildItem -Path dist -File | Select-Object -ExpandProperty FullName
+          gh release create $env:TAG_NAME $files --title "Fok $env:TAG_NAME" --notes $notes

@@ -1,3 +1,7 @@
+param(
+    [switch]$Offline
+)
+
 $ErrorActionPreference = 'Stop'
 
 $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
@@ -36,9 +40,17 @@ $nsiScript = Join-Path $PSScriptRoot 'installer.nsi'
 
 Push-Location $repoRoot
 try {
-    & cargo build --offline --release --workspace
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo build failed with exit code $LASTEXITCODE"
+    $cargoArgs = @('build', '--locked', '--release', '--workspace')
+    if ($Offline) {
+        $cargoArgs = @('build', '--offline', '--locked', '--release', '--workspace')
+    }
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & cargo @cargoArgs
+    $cargoExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    if ($cargoExit -ne 0) {
+        throw "cargo build failed with exit code $cargoExit"
     }
 
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
@@ -65,11 +77,15 @@ try {
     }
 
     if ($makensis) {
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
         & $makensis $nsiScript
-        if ($LASTEXITCODE -ne 0) {
-            throw "makensis failed with exit code $LASTEXITCODE"
+        $nsisExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevPref
+        if ($nsisExit -ne 0) {
+            throw "makensis failed with exit code $nsisExit"
         }
-        $installerExe = Join-Path $distDir 'Fok-Setup-0.2.2.exe'
+        $installerExe = Join-Path $distDir 'Fok-Setup-0.3.0.exe'
         if (Test-Path $installerExe) {
             $artifacts += $installerExe
         }

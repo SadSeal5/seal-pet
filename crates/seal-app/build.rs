@@ -172,8 +172,8 @@ fn compile_windows_resources(assets_dir: &Path, out_dir: &Path) {
         r#"1 ICON "{escaped_icon}"
 
 1 VERSIONINFO
-FILEVERSION 0,2,2,0
-PRODUCTVERSION 0,2,2,0
+FILEVERSION 0,3,0,0
+PRODUCTVERSION 0,3,0,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -186,12 +186,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Sad_Seal\0"
             VALUE "FileDescription", "Fok desktop pet\0"
-            VALUE "FileVersion", "0.2.2.0\0"
+            VALUE "FileVersion", "0.3.0.0\0"
             VALUE "InternalName", "fok\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 Sad_Seal\0"
             VALUE "OriginalFilename", "Fok.exe\0"
             VALUE "ProductName", "Fok\0"
-            VALUE "ProductVersion", "0.2.2.0\0"
+            VALUE "ProductVersion", "0.3.0.0\0"
         END
     END
     BLOCK "VarFileInfo"

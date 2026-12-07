@@ -2418,7 +2418,7 @@ dependencies = [
 
 [[package]]
 name = "seal-app"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "egui",
  "egui-winit",
@@ -2435,7 +2435,7 @@ dependencies = [
 
 [[package]]
 name = "seal-audio"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "seal-core",
  "windows",
@@ -2443,7 +2443,7 @@ dependencies = [
 
 [[package]]
 name = "seal-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "rand 0.8.8",
  "serde",
@@ -2453,7 +2453,7 @@ dependencies = [
 
 [[package]]
 name = "seal-platform"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "seal-core",
  "serde",
