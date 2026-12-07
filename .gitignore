@@ -1,11 +1,4 @@
-node_modules/
-dist/
-out/
-tools/preview.png
-tools/zoom.png
-tools/head.png
-tools/friends_preview.png
-tools/accessories_preview.png
-tools/decor_preview.png
-SESSION_TRANSCRIPT.md
+/target
+/dist
 *.log
+

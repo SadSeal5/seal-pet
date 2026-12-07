@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/seal-core",
+    "crates/seal-audio",
+    "crates/seal-platform",
+    "crates/seal-app",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+thiserror = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "z"
