@@ -268,7 +268,7 @@ fn sprite_assets_load_all_manifests_and_pngs() {
     let assets = SpriteAssets::load(&asset_path("../../assets")).expect("load all sprite assets");
     assert_eq!(assets.seal.len(), assets.seal_atlas.len());
     assert_eq!(assets.friends.len(), assets.friends_atlas.len());
-    assert_eq!(assets.props.len(), 3);
+    assert_eq!(assets.props.len(), 5);
     assert_eq!(assets.accessories.len(), assets.shop.accessories.len());
     assert_eq!(assets.decor.len(), assets.shop.decor.len());
     assert_eq!(assets.white.width, 1);
