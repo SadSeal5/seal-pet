@@ -2306,7 +2306,6 @@ fn render_shop_card(
                 let p = ui.painter();
                 p.rect_filled(thumb_rect, Rounding::ZERO, SHADOW_RING);
                 p.rect_stroke(thumb_rect, Rounding::ZERO, Stroke::new(1.0_f32, TRACK_BORDER));
-   Rounding::ZERO, Stroke::new(1.0_f32, TRACK_BORDER));
                 if let Some(id) = tex_id {
                     p.image(
                         id,
