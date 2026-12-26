@@ -22,9 +22,12 @@ use seal_audio::AudioPlayer;
 use seal_core::dev::{DevConfig, DevEvent, DevLinkQueue, DevStore, RepoState};
 use seal_core::pet::FEET;
 use seal_core::world::{
-    handle_fish_step, DecorManager, FriendsManager, MiniGame, MiniGameMode, Toy,
+    handle_ball_step, handle_fish_step, DecorManager, FriendsManager, MiniGame, MiniGameMode,
+    ParticleSystem, Toy,
 };
-use seal_core::{read_save, write_save, AmbientState, Pet, SoundCue, UtilityAi, WorldHint};
+use seal_core::{
+    read_save, write_save, AmbientState, Pet, SoundCue, UtilityAi, VisualEvent, WorldHint,
+};
 use seal_platform::{
     ambient_snapshot, configure_overlay_window, cursor_pos_relative, dev_config_path,
     hwnd_from_window, is_autostart_enabled, local_time_hms, open_folder, probe_repo, save_path,
@@ -1327,6 +1330,7 @@ impl App {
             ball: self.ball.as_ref(),
             fish: self.fish.as_ref(),
             minigame: &self.minigame,
+            particles: Some(&self.particles),
         };
         let world_fp = compute_world_fingerprint(&input, renderer.physical_size());
         let ui_fp = ui_bundle.as_ref().map_or(0, |(delta, jobs, ppp)| {
