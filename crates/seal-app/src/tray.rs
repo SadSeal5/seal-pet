@@ -86,6 +86,7 @@ impl TrayController {
             ("❤️ Sev", MenuCommand::Pet),
             ("🛁 Yıka", MenuCommand::Wash),
             ("⚽ Oyna", MenuCommand::Play),
+            ("🎵 Dans et", MenuCommand::Dance),
             ("🐧 Arkadaş çağır", MenuCommand::Friend),
             ("😴 Uyut / Uyandır", MenuCommand::Sleep),
         ] {

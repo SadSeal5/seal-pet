@@ -209,7 +209,7 @@ impl SpriteAssets {
         }
 
         let mut props = HashMap::new();
-        for name in ["ball", "fish", "bubble"] {
+        for name in ["ball", "fish", "bubble", "heart", "star"] {
             let rel = format!("props/{name}.png");
             props.insert(name.to_owned(), load_png_premul(assets_dir, &rel)?);
         }
@@ -252,6 +252,12 @@ impl SpriteAssets {
             ("crab", "walk") => Some("crab_walk"),
             ("fish", "idle") => Some("fish_idle"),
             ("fish", "walk") => Some("fish_walk"),
+            ("walrus", "idle") => Some("walrus_idle"),
+            ("walrus", "walk") => Some("walrus_walk"),
+            ("narwhal", "idle") => Some("narwhal_idle"),
+            ("narwhal", "walk") => Some("narwhal_walk"),
+            ("jellyfish", "idle") => Some("jellyfish_idle"),
+            ("jellyfish", "walk") => Some("jellyfish_walk"),
             _ => None,
         };
         if let Some(k) = static_key {
@@ -260,5 +266,100 @@ impl SpriteAssets {
             let key = format!("{species}_{clip}");
             self.friends.get(&key)
         }
+    }
+}
+
+/// Palette-swaps an opaque/premultiplied BGRA seal sprite to match `variant`.
+pub fn recolor_seal_image(img: &LoadedImage, variant: &seal_core::SealVariant) -> LoadedImage {
+    if variant.is_classic() {
+        return img.clone();
+    }
+    let mut out = img.premul_bgra.clone();
+    for px in out.as_chunks_mut::<4>().0 {
+        let a = px[3];
+        if a == 255 {
+            let [r, g, b] = variant.remap_rgb([px[2], px[1], px[0]]);
+            px[0] = b;
+            px[1] = g;
+            px[2] = r;
+        }
+    }
+    LoadedImage {
+        width: img.width,
+        height: img.height,
+        premul_bgra: out,
+    }
+}
+
+/// Crops the first `frame_w x frame_h` frame of a seal strip and recolors it for UI previews.
+pub fn seal_variant_preview(idle: &LoadedImage, variant: &seal_core::SealVariant) -> LoadedImage {
+    let fw = 48.min(idle.width);
+    let fh = 48.min(idle.height);
+    let src_stride = idle.width as usize * 4;
+    let dst_stride = fw as usize * 4;
+    let mut cropped = Vec::with_capacity(dst_stride * fh as usize);
+    for y in 0..fh as usize {
+        let start = y * src_stride;
+        cropped.extend_from_slice(&idle.premul_bgra[start..start + dst_stride]);
+    }
+    let frame = LoadedImage {
+        width: fw,
+        height: fh,
+        premul_bgra: cropped,
+    };
+    recolor_seal_image(&frame, variant)
+}
+
+/// Crops a transparent-padded 48x48 sprite around its non-empty bounding box
+/// centered in a square buffer with a small margin so shop thumbnails look large & crisp.
+pub fn crop_square_thumbnail(img: &LoadedImage, pad: u32) -> LoadedImage {
+    let w = img.width;
+    let h = img.height;
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+
+    for y in 0..h {
+        for x in 0..w {
+            let off = ((y * w + x) * 4) as usize;
+            if img.premul_bgra.get(off + 3).copied().unwrap_or(0) > 0 {
+                found = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+
+    if !found {
+        return img.clone();
+    }
+
+    let bw = max_x - min_x + 1;
+    let bh = max_y - min_y + 1;
+    let side = bw.max(bh).saturating_add(pad * 2).max(1);
+    let mut out = vec![0u8; (side * side * 4) as usize];
+    let dst_x0 = (side - bw) / 2;
+    let dst_y0 = (side - bh) / 2;
+
+    for ry in 0..bh {
+        let sy = (min_y + ry) as usize;
+        let dy = (dst_y0 + ry) as usize;
+        for rx in 0..bw {
+            let sx = (min_x + rx) as usize;
+            let dx = (dst_x0 + rx) as usize;
+            let s_off = (sy * w as usize + sx) * 4;
+            let d_off = (dy * side as usize + dx) * 4;
+            out[d_off..d_off + 4].copy_from_slice(&img.premul_bgra[s_off..s_off + 4]);
+        }
+    }
+
+    LoadedImage {
+        width: side,
+        height: side,
+        premul_bgra: out,
     }
 }

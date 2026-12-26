@@ -4,18 +4,19 @@ use std::path::Path;
 use rand::Rng;
 
 use crate::atlas::{Animator, Atlas, AtlasClip, FrameRect};
-use crate::pet::Pet;
+use crate::pet::{Pet, SoundCue, VisualEvent};
 use crate::CoreError;
 
 pub const FRIEND_SPRITE: f64 = 32.0;
-pub const DEFAULT_MAX_ALIVE: usize = 2;
-pub const INITIAL_DELAY_MIN: f64 = 30.0;
-pub const INITIAL_DELAY_MAX: f64 = 60.0;
-pub const DEFAULT_MIN_DELAY: f64 = 70.0;
-pub const DEFAULT_MAX_DELAY: f64 = 260.0;
-pub const DEFAULT_NEAR_RADIUS: f64 = 95.0;
-pub const PROXIMITY_HAPPINESS_GAIN: f64 = 0.8;
-pub const PROXIMITY_HAPPINESS_RATE: f64 = 0.12;
+pub const DEFAULT_MAX_ALIVE: usize = 3;
+pub const INITIAL_DELAY_MIN: f64 = 24.0;
+pub const INITIAL_DELAY_MAX: f64 = 52.0;
+pub const DEFAULT_MIN_DELAY: f64 = 55.0;
+pub const DEFAULT_MAX_DELAY: f64 = 210.0;
+pub const DEFAULT_NEAR_RADIUS: f64 = 105.0;
+pub const PROXIMITY_HAPPINESS_GAIN: f64 = 1.0;
+pub const PROXIMITY_HAPPINESS_RATE: f64 = 0.14;
+pub const FRIEND_PET_COOLDOWN: f64 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpeciesConfig {
@@ -23,6 +24,7 @@ pub struct SpeciesConfig {
     pub scale: f64,
     pub hop: f64,
     pub weight: f64,
+    pub float_y: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -32,15 +34,21 @@ pub enum FriendSpecies {
     Seagull,
     Crab,
     Fish,
+    Walrus,
+    Narwhal,
+    Jellyfish,
 }
 
 impl FriendSpecies {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Penguin,
         Self::Otter,
         Self::Seagull,
         Self::Crab,
         Self::Fish,
+        Self::Walrus,
+        Self::Narwhal,
+        Self::Jellyfish,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -50,40 +58,82 @@ impl FriendSpecies {
             Self::Seagull => "seagull",
             Self::Crab => "crab",
             Self::Fish => "fish",
+            Self::Walrus => "walrus",
+            Self::Narwhal => "narwhal",
+            Self::Jellyfish => "jellyfish",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Penguin => "Penguen Pingu",
+            Self::Otter => "Su Samuru Fıstık",
+            Self::Seagull => "Martı Rüzgar",
+            Self::Crab => "Yengeç Kıskaç",
+            Self::Fish => "Balık Mercan",
+            Self::Walrus => "Mors Kaptan",
+            Self::Narwhal => "Narval Buzkılıç",
+            Self::Jellyfish => "Denizanası Jöle",
         }
     }
 
     pub const fn config(self) -> SpeciesConfig {
         match self {
             Self::Penguin => SpeciesConfig {
-                speed: 46.0,
+                speed: 48.0,
                 scale: 3.0,
-                hop: 2.5,
+                hop: 2.8,
                 weight: 3.0,
+                float_y: 0.0,
             },
             Self::Otter => SpeciesConfig {
                 speed: 62.0,
                 scale: 3.0,
-                hop: 1.0,
-                weight: 2.0,
+                hop: 1.5,
+                weight: 2.2,
+                float_y: 0.0,
             },
             Self::Seagull => SpeciesConfig {
                 speed: 88.0,
                 scale: 3.0,
-                hop: 4.0,
+                hop: 4.5,
                 weight: 2.0,
+                float_y: 0.0,
             },
             Self::Crab => SpeciesConfig {
-                speed: 54.0,
-                scale: 2.0,
-                hop: 1.5,
+                speed: 56.0,
+                scale: 2.2,
+                hop: 1.8,
                 weight: 2.0,
+                float_y: 0.0,
             },
             Self::Fish => SpeciesConfig {
-                speed: 70.0,
-                scale: 2.0,
-                hop: 6.0,
-                weight: 1.5,
+                speed: 72.0,
+                scale: 2.2,
+                hop: 6.5,
+                weight: 1.6,
+                float_y: 12.0,
+            },
+            Self::Walrus => SpeciesConfig {
+                speed: 40.0,
+                scale: 3.2,
+                hop: 1.8,
+                weight: 2.0,
+                float_y: 0.0,
+            },
+            Self::Narwhal => SpeciesConfig {
+                speed: 66.0,
+                scale: 3.0,
+                hop: 5.5,
+                weight: 1.8,
+                float_y: 26.0,
+            },
+            Self::Jellyfish => SpeciesConfig {
+                speed: 44.0,
+                scale: 2.8,
+                hop: 7.0,
+                weight: 1.8,
+                float_y: 36.0,
             },
         }
     }
@@ -154,6 +204,9 @@ pub struct Friend {
     pub life: f64,
     pub max_life: f64,
     pub hop_boost: f64,
+    pub emote_timer: f64,
+    pub pet_cooldown: f64,
+    pub greeted: bool,
     pub dead: bool,
     idle_anim: Option<Animator>,
     walk_anim: Option<Animator>,
@@ -197,8 +250,11 @@ impl Friend {
             phase: rng.gen::<f64>() * TAU,
             target_x: None,
             life: 0.0,
-            max_life: 55.0 + rng.gen::<f64>() * 55.0,
+            max_life: 65.0 + rng.gen::<f64>() * 65.0,
             hop_boost: 0.0,
+            emote_timer: 0.0,
+            pet_cooldown: 0.0,
+            greeted: false,
             dead: false,
             idle_anim: make_anim("idle"),
             walk_anim: make_anim("walk"),
@@ -210,7 +266,12 @@ impl Friend {
     }
 
     pub fn y(&self) -> f64 {
-        self.ground_y - self.h + 4.0 + self.bob
+        self.ground_y - self.h + 4.0 + self.bob - self.species.config().float_y
+    }
+
+    pub fn hit_test(&self, px: f64, py: f64) -> bool {
+        let y0 = self.y();
+        px >= self.x && px <= self.x + self.w && py >= y0 && py <= y0 + self.h
     }
 
     pub fn active_clip_name(&self) -> &'static str {
@@ -248,6 +309,8 @@ impl Friend {
     pub fn update(&mut self, dt: f64, w: f64, pet: Option<&Pet>, rng: &mut impl Rng) {
         self.life += dt;
         self.timer -= dt;
+        self.emote_timer = (self.emote_timer - dt).max(0.0);
+        self.pet_cooldown = (self.pet_cooldown - dt).max(0.0);
 
         let cfg = self.species.config();
         let moving = matches!(
@@ -280,7 +343,7 @@ impl Friend {
                 }
             }
             FriendState::Idle => {
-                self.bob *= 0.35;
+                self.bob *= if cfg.float_y > 0.0 { 0.85 } else { 0.35 };
                 self.hop_boost = 0.0;
 
                 if let Some(pet) = pet {
@@ -290,14 +353,14 @@ impl Friend {
                     } else {
                         -1
                     };
-                    if dist > 230.0 && self.timer > 2.5 {
+                    if dist > 240.0 && self.timer > 2.5 {
                         let tx = self.spot_near(Some(pet), w, rng);
                         self.target_x = Some(tx);
                         let time = (tx - self.x).abs() / cfg.speed + 4.0;
                         self.set_state(FriendState::Enter, time);
                         return;
                     }
-                    if dist < 220.0 && self.timer < 2.0 {
+                    if dist < 230.0 && self.timer < 2.0 {
                         self.timer = 2.0 + rng.gen::<f64>() * 4.0;
                     }
                 }
@@ -398,19 +461,55 @@ impl FriendsManager {
         self.list.last()
     }
 
+    /// Prefers spawning a species not currently on screen for variety.
     pub fn spawn_random(&mut self, w: f64, h: f64, rng: &mut impl Rng) -> Option<&Friend> {
-        let total: f64 = FriendSpecies::ALL
-            .iter()
-            .map(|species| species.config().weight)
-            .sum();
+        let present: Vec<FriendSpecies> = self.list.iter().map(|f| f.species).collect();
+        let candidates: Vec<FriendSpecies> = FriendSpecies::ALL
+            .into_iter()
+            .filter(|s| self.atlas.has_species(*s) && !present.contains(s))
+            .collect();
+        let pool: &[FriendSpecies] = if candidates.is_empty() {
+            &FriendSpecies::ALL
+        } else {
+            &candidates
+        };
+        let total: f64 = pool.iter().map(|species| species.config().weight).sum();
         let mut roll = rng.gen::<f64>() * total;
-        for species in FriendSpecies::ALL {
+        for &species in pool {
             roll -= species.config().weight;
             if roll <= 0.0 {
                 return self.spawn(species, w, h, rng);
             }
         }
-        self.spawn(FriendSpecies::Penguin, w, h, rng)
+        self.spawn(pool[0], w, h, rng)
+    }
+
+    pub fn hit_test(&self, px: f64, py: f64) -> bool {
+        self.list.iter().any(|f| f.hit_test(px, py))
+    }
+
+    /// Pets/clicks a friend: triggers a happy bounce, hearts, and rewards!
+    pub fn pet_friend(&mut self, px: f64, py: f64, pet: &mut Pet) -> Option<FriendSpecies> {
+        let f = self.list.iter_mut().rev().find(|f| f.hit_test(px, py))?;
+        let species = f.species;
+        f.hop_boost = 9.0;
+        f.emote_timer = 1.6;
+        f.set_state(FriendState::Play, 1.5);
+        f.target_x = Some(f.x);
+        if f.pet_cooldown <= 0.0 {
+            f.pet_cooldown = FRIEND_PET_COOLDOWN;
+            pet.needs.happiness = (pet.needs.happiness + 4.0).min(100.0);
+            pet.needs.love = (pet.needs.love + 1.5).min(100.0);
+            pet.add_xp(1);
+            pet.add_coins(1);
+        }
+        pet.emit_visual(VisualEvent::Hearts {
+            x: f.center_x(),
+            y: f.y() + 8.0,
+            count: 3,
+        });
+        pet.push_sound(SoundCue::Happy);
+        Some(species)
     }
 
     pub fn update(&mut self, dt: f64, w: f64, h: f64, pet: Option<&mut Pet>) {
@@ -434,18 +533,24 @@ impl FriendsManager {
             }
         }
 
+        let mut greet_events: Vec<(f64, f64)> = Vec::new();
         let pet_center = pet.as_deref().map(Pet::center_x);
         for f in &mut self.list {
             f.update(dt, w, pet.as_deref(), rng);
 
             if let Some(pet_c) = pet_center {
-                if f.state == FriendState::Idle
-                    && (pet_c - f.center_x()).abs() < 170.0
-                    && rng.gen::<f64>() < dt * 0.22
-                {
+                let dist = (pet_c - f.center_x()).abs();
+                if f.state == FriendState::Idle && !f.greeted && dist < 240.0 {
+                    f.greeted = true;
+                    f.emote_timer = 1.8;
+                    f.hop_boost = 6.0;
+                    greet_events.push((f.center_x(), f.y() + 8.0));
+                }
+                if f.state == FriendState::Idle && dist < 170.0 && rng.gen::<f64>() < dt * 0.22 {
                     f.state = FriendState::Play;
                     f.timer = 2.2;
-                    f.hop_boost = 4.0;
+                    f.hop_boost = 4.5;
+                    f.emote_timer = 1.2;
                     let side = if pet_c >= f.center_x() { 1.0 } else { -1.0 };
                     let mut tx = f.center_x() + side * 46.0 - f.w / 2.0;
                     if (tx + f.w / 2.0 - pet_c).abs() < 120.0 {
@@ -460,6 +565,17 @@ impl FriendsManager {
         self.list.retain(|f| !f.dead);
 
         if let Some(pet_mut) = pet {
+            for (fx, fy) in greet_events {
+                pet_mut.emit_visual(VisualEvent::Hearts {
+                    x: fx,
+                    y: fy,
+                    count: 2,
+                });
+                if !pet_mut.busy && !pet_mut.sleeping && !pet_mut.dragging {
+                    pet_mut.facing = if fx >= pet_mut.center_x() { 1 } else { -1 };
+                    pet_mut.play("wave", true, false);
+                }
+            }
             self.apply_proximity_happiness(dt, pet_mut, rng);
         }
     }
@@ -478,6 +594,11 @@ impl FriendsManager {
         {
             pet.play("happy", true, false);
             pet.needs.happiness = (pet.needs.happiness + PROXIMITY_HAPPINESS_GAIN).min(100.0);
+            pet.emit_visual(VisualEvent::Hearts {
+                x: pet.center_x(),
+                y: pet.y + 10.0 * pet.scale as f64,
+                count: 2,
+            });
             true
         } else {
             false

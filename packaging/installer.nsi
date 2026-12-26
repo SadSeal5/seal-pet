@@ -1,10 +1,10 @@
-; NSIS installer script for Fok v0.3.0
+; NSIS installer script for Fok v0.4.0
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
 !define APP_NAME "Fok"
-!define APP_VERSION "0.3.0"
+!define APP_VERSION "0.4.0"
 !define APP_PUBLISHER "Sad_Seal"
 !define APP_DESCRIPTION "Pixel art masaustu fok pet"
 !define APP_EXE "Fok.exe"
@@ -20,7 +20,7 @@ InstallDirRegKey HKCU "${REG_APP_KEY}" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-VIProductVersion "0.3.0.0"
+VIProductVersion "0.4.0.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "Copyright (C) 2026 ${APP_PUBLISHER}"

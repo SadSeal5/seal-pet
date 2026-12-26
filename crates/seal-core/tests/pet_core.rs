@@ -41,6 +41,11 @@ fn minimal_atlas() -> Atlas {
         ("annoyed", "annoyed.png", 3, 8.0, false),
         ("spin", "spin.png", 6, 14.0, false),
         ("clap", "clap.png", 4, 12.0, false),
+        ("wave", "wave.png", 4, 8.0, false),
+        ("roll", "roll.png", 6, 12.0, false),
+        ("boop", "boop.png", 4, 12.0, false),
+        ("sneeze", "sneeze.png", 5, 10.0, false),
+        ("dance", "dance.png", 6, 10.0, false),
     ]
     .into_iter()
     .map(|(name, file, frames, fps, looped)| {
@@ -159,11 +164,14 @@ fn looped_clip_with_end_callback_ends_after_one_cycle() {
 }
 
 #[test]
-fn atlas_json_loads_23_clips_and_balance_ball_not_looping() {
+fn atlas_json_loads_28_clips_and_balance_ball_not_looping() {
     let atlas = Atlas::load(asset_path("../../assets/seal/atlas.json")).expect("load atlas.json");
-    assert_eq!(atlas.len(), 23);
+    assert_eq!(atlas.len(), 28);
     let balance = atlas.get("balance_ball").expect("balance_ball clip");
     assert!(!balance.looped);
+    for clip in ["wave", "roll", "boop", "sneeze", "dance"] {
+        assert!(atlas.contains(clip), "missing clip {clip}");
+    }
 }
 
 #[test]
@@ -250,6 +258,7 @@ fn apply_sanitizes_corrupt_values() {
             follow: true,
         },
         last_seen: None,
+        ..SaveData::default()
     };
     typed_pet.apply_at(&corrupt_save, 1_000_000);
     assert_eq!(typed_pet.name, "Buz");
@@ -341,7 +350,7 @@ fn settings_roundtrip_serialize_and_apply() {
 #[test]
 fn shop_catalog_loads_assets_shop_json() {
     let shop = ShopCatalog::load(asset_path("../../assets/shop.json")).expect("load shop.json");
-    assert_eq!(shop.accessories.len(), 9);
+    assert_eq!(shop.accessories.len(), 30);
     assert_eq!(shop.decor.len(), 8);
     assert_eq!(
         shop.find_accessory("crown").map(|a| a.slot),

@@ -134,7 +134,8 @@ fn compute_world_fingerprint(input: &WorldRenderInput<'_>, physical: (u32, u32))
         (f.y().round() as i32).hash(&mut h);
         (f.w.round() as i32).hash(&mut h);
         (f.h.round() as i32).hash(&mut h);
-        f.dir.hash(&mut h);
+        (f.dir).hash(&mut h);
+        ((f.emote_timer * 10.0).round() as i32).hash(&mut h);
         (f.ground_y.round() as i32).hash(&mut h);
     }
 
@@ -144,6 +145,9 @@ fn compute_world_fingerprint(input: &WorldRenderInput<'_>, physical: (u32, u32))
         (ball.y.round() as i32).hash(&mut h);
         (ball.w().round() as i32).hash(&mut h);
         (ball.h().round() as i32).hash(&mut h);
+        ((ball.angle * 50.0).round() as i32).hash(&mut h);
+        ((ball.squash * 50.0).round() as i32).hash(&mut h);
+        ball.held_by_pet.hash(&mut h);
     } else {
         false.hash(&mut h);
     }
@@ -163,12 +167,29 @@ fn compute_world_fingerprint(input: &WorldRenderInput<'_>, physical: (u32, u32))
     ((pet.y * 4.0).round() as i32).hash(&mut h);
     pet.facing.hash(&mut h);
     pet.scale.hash(&mut h);
+    pet.variant.hash(&mut h);
     pet.anim.clip_name().unwrap_or("idle").hash(&mut h);
     pet.anim.frame().hash(&mut h);
+    ((pet.anim_transform.scale_x * 100.0).round() as i32).hash(&mut h);
+    ((pet.anim_transform.scale_y * 100.0).round() as i32).hash(&mut h);
+    ((pet.anim_transform.rotation * 100.0).round() as i32).hash(&mut h);
+    ((pet.anim_transform.offset_y * 4.0).round() as i32).hash(&mut h);
     pet.equipped.len().hash(&mut h);
     for (slot, id) in &pet.equipped {
         (*slot as u8).hash(&mut h);
         id.hash(&mut h);
+    }
+
+    if let Some(particles) = input.particles {
+        particles.list.len().hash(&mut h);
+        for p in &particles.list {
+            (p.kind as u8).hash(&mut h);
+            (p.x.round() as i32).hash(&mut h);
+            (p.y.round() as i32).hash(&mut h);
+            ((p.alpha() * 20.0).round() as i32).hash(&mut h);
+        }
+    } else {
+        0usize.hash(&mut h);
     }
 
     input.minigame.active.hash(&mut h);
@@ -253,6 +274,7 @@ struct App {
     friends: FriendsManager,
     decor: DecorManager,
     minigame: MiniGame,
+    particles: ParticleSystem,
     ball: Option<Toy>,
     fish: Option<Toy>,
     audio: AudioPlayer,
@@ -353,6 +375,7 @@ impl App {
             friends,
             decor,
             minigame: MiniGame::new(),
+            particles: ParticleSystem::new(),
             ball,
             fish: None,
             audio,
@@ -508,15 +531,26 @@ impl App {
     }
 
     fn update_interactive(&mut self) {
-        if let Some(active) = self.input.update_interactive(
+        let over_friend = self
+            .friends
+            .hit_test(self.input.mouse_x, self.input.mouse_y);
+        let ui_hit = self.ui.contains(self.input.mouse_x, self.input.mouse_y);
+        let over_other = seal_app::interaction::over_entity(
+            self.input.mouse_x,
+            self.input.mouse_y,
             self.logical_h,
             &self.pet,
             self.ball.as_ref(),
             self.fish.as_ref(),
             &self.decor,
-            &self.minigame,
-            &self.ui,
-        ) {
+        );
+        let next = seal_app::interaction::should_be_interactive(
+            self.input.is_dragging(),
+            self.minigame.active,
+            ui_hit,
+            over_other || over_friend,
+        );
+        if let Some(active) = self.input.interactive.update(next) {
             if let Some(hwnd) = self.hwnd {
                 set_click_through(hwnd, !active);
             }
@@ -579,16 +613,56 @@ impl App {
                 }
             }
             MenuCommand::Play => {
+                if self.pet.sleeping {
+                    self.pet.wake();
+                }
                 if self.ball.is_none() {
                     self.ball = Some(Toy::spawn_ball(w, h, &mut self.rng));
                 }
                 if let Some(ball) = &mut self.ball {
                     ball.throw_from_pet(&self.pet, w, h, &mut self.rng);
+                    self.pet.chase_ball = true;
+                    self.pet.ball_rally = 0;
+                    self.pet.play("jump", true, true);
+                    self.particles.spawn_stars(
+                        ball.center_x(),
+                        ball.center_y(),
+                        5,
+                        &mut self.rng,
+                    );
                     self.audio.play(SoundCue::Pop);
                 }
             }
+            MenuCommand::Dance => {
+                if self.pet.sleeping {
+                    self.pet.wake();
+                }
+                self.pet.needs.happiness = (self.pet.needs.happiness + 4.0).min(100.0);
+                self.pet.add_xp(1);
+                self.pet.play("dance", true, true);
+                self.particles.spawn_confetti(
+                    self.pet.center_x(),
+                    self.pet.y + 12.0 * f64::from(self.pet.scale),
+                    10,
+                    &mut self.rng,
+                );
+                self.audio.play(SoundCue::Happy);
+            }
             MenuCommand::Friend => {
-                self.friends.spawn_random(w, h, &mut self.rng);
+                if let Some(f) = self.friends.spawn_random(w, h, &mut self.rng) {
+                    self.ui.toast(
+                        format!("{} geldi! ♥", f.species.display_name()),
+                        DEFAULT_TOAST_DURATION,
+                        now,
+                    );
+                    self.audio.play(SoundCue::Happy);
+                } else {
+                    self.ui.toast(
+                        "Masaüstü zaten arkadaşlarla dolu 🐧",
+                        DEFAULT_TOAST_DURATION,
+                        now,
+                    );
+                }
             }
             MenuCommand::Sleep => {
                 if self.pet.sleeping {
@@ -916,7 +990,10 @@ impl App {
             ActivePanel::Shop { tab } => {
                 4u8.hash(&mut h);
                 (*tab as u8).hash(&mut h);
+                self.ui.shop_ui_hash(&mut h);
                 self.pet.coins.hash(&mut h);
+                self.pet.variant.hash(&mut h);
+                self.pet.owned_variants.hash(&mut h);
                 self.pet.owned.hash(&mut h);
                 for (slot, id) in &self.pet.equipped {
                     (*slot as u8).hash(&mut h);
@@ -989,6 +1066,7 @@ impl App {
             ball: self.ball.as_ref(),
             fish: self.fish.as_ref(),
             minigame: &self.minigame,
+            particles: Some(&self.particles),
         };
         let fp = compute_world_fingerprint(&input, renderer.physical_size());
         self.last_world_fp != Some(fp)
@@ -1071,7 +1149,7 @@ impl App {
         let world_hint = WorldHint {
             width: w,
             has_ball: self.ball.is_some(),
-            ball_x: self.ball.as_ref().map_or(0.0, |b| b.x),
+            ball_x: self.ball.as_ref().map_or(0.0, Toy::center_x),
             has_active_undragged_fish: self.fish.as_ref().is_some_and(|f| !f.dragging),
             follow_cursor: self.pet.settings.follow,
             mouse_x: self.input.mouse_x,
@@ -1089,10 +1167,54 @@ impl App {
         if let Some(ball) = &mut self.ball {
             ball.update(dt, w, h - 4.0);
         }
+        handle_ball_step(
+            &mut self.ball,
+            &mut self.pet,
+            &mut self.friends,
+            dt,
+            w,
+            h - 4.0,
+            &mut self.rng,
+        );
         if let Some(fish) = &mut self.fish {
             fish.update(dt, w, h - 4.0);
         }
         handle_fish_step(&mut self.fish, &mut self.pet);
+
+        for ev in self.pet.drain_visual_events() {
+            match ev {
+                VisualEvent::Hearts { x, y, count } => {
+                    self.particles.spawn_hearts(x, y, count, &mut self.rng);
+                }
+                VisualEvent::Stars { x, y, count } => {
+                    self.particles.spawn_stars(x, y, count, &mut self.rng);
+                }
+                VisualEvent::Bubbles { x, y, count } => {
+                    self.particles.spawn_bubbles(x, y, count, &mut self.rng);
+                }
+                VisualEvent::Dust { x, y, count } => {
+                    self.particles.spawn_dust(x, y, count, &mut self.rng);
+                }
+                VisualEvent::Confetti { x, y, count } => {
+                    self.particles.spawn_confetti(x, y, count, &mut self.rng);
+                }
+                VisualEvent::Sparkle { x, y, count } => {
+                    self.particles.spawn_sparkle(x, y, count, &mut self.rng);
+                }
+                VisualEvent::Zzz { x, y } => {
+                    self.particles.spawn_zzz(x, y);
+                }
+                VisualEvent::LevelUp { level } => {
+                    self.ui.toast(
+                        format!("Seviye {level}! 🎉"),
+                        Duration::from_millis(3200),
+                        now,
+                    );
+                    self.audio.play(SoundCue::Happy);
+                }
+            }
+        }
+        self.particles.update(dt);
 
         for cue in self.pet.drain_sounds() {
             self.audio.play(cue);
@@ -1497,6 +1619,22 @@ impl ApplicationHandler for App {
                         );
                         if outcome.started_pet_drag {
                             self.audio.play(SoundCue::Blip);
+                        } else if !outcome.celebrated
+                            && !outcome.hit_minigame
+                            && !outcome.consumed_by_ui
+                            && !self.input.is_dragging()
+                        {
+                            if let Some(species) = self.friends.pet_friend(
+                                self.input.mouse_x,
+                                self.input.mouse_y,
+                                &mut self.pet,
+                            ) {
+                                self.ui.toast(
+                                    format!("{} çok mutlu! ♥", species.display_name()),
+                                    Duration::from_millis(2000),
+                                    Instant::now(),
+                                );
+                            }
                         }
                         self.update_interactive();
                     }
@@ -1619,6 +1757,7 @@ impl ApplicationHandler for App {
                     ball: self.ball.as_ref(),
                     fish: self.fish.as_ref(),
                     minigame: &self.minigame,
+                    particles: Some(&self.particles),
                 };
                 if let Some(renderer) = &mut self.renderer {
                     let ui_frame = ui_bundle

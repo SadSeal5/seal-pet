@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use seal_core::world::{DecorManager, FriendsManager, MiniGame, Toy};
+use seal_core::world::{DecorManager, FriendsManager, MiniGame, ParticleSystem, Toy};
 use seal_core::Pet;
 use seal_platform::{hwnd_from_window, LayeredSurface, HWND};
 use winit::dpi::PhysicalSize;
@@ -19,6 +19,7 @@ pub struct WorldRenderInput<'a> {
     pub ball: Option<&'a Toy>,
     pub fish: Option<&'a Toy>,
     pub minigame: &'a MiniGame,
+    pub particles: Option<&'a ParticleSystem>,
 }
 
 pub struct UiFrame<'a> {

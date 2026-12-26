@@ -53,6 +53,132 @@
       "name": "Sırt çantası",
       "price": 45,
       "slot": "back"
+    },
+    {
+      "id": "chef_hat",
+      "name": "Aşçı şapkası",
+      "price": 28,
+      "slot": "head"
+    },
+    {
+      "id": "pirate_hat",
+      "name": "Korsan şapkası",
+      "price": 45,
+      "slot": "head"
+    },
+    {
+      "id": "wizard_hat",
+      "name": "Büyücü şapkası",
+      "price": 55,
+      "slot": "head"
+    },
+    {
+      "id": "cowboy_hat",
+      "name": "Kovboy şapkası",
+      "price": 35,
+      "slot": "head"
+    },
+    {
+      "id": "beanie",
+      "name": "Kışlık bere",
+      "price": 20,
+      "slot": "head"
+    },
+    {
+      "id": "bucket_hat",
+      "name": "Balıkçı şapkası",
+      "price": 24,
+      "slot": "head"
+    },
+    {
+      "id": "top_hat",
+      "name": "Silindir şapka",
+      "price": 50,
+      "slot": "head"
+    },
+    {
+      "id": "viking_helm",
+      "name": "Viking miğferi",
+      "price": 65,
+      "slot": "head"
+    },
+    {
+      "id": "halo",
+      "name": "Altın hale",
+      "price": 80,
+      "slot": "head"
+    },
+    {
+      "id": "flower_crown",
+      "name": "Çiçek tacı",
+      "price": 32,
+      "slot": "head"
+    },
+    {
+      "id": "propeller_cap",
+      "name": "Pervaneli şapka",
+      "price": 38,
+      "slot": "head"
+    },
+    {
+      "id": "beret",
+      "name": "Ressam beresi",
+      "price": 26,
+      "slot": "head"
+    },
+    {
+      "id": "captain_hat",
+      "name": "Kaptan şapkası",
+      "price": 48,
+      "slot": "head"
+    },
+    {
+      "id": "cat_ears",
+      "name": "Kedi kulakları",
+      "price": 34,
+      "slot": "head"
+    },
+    {
+      "id": "frog_hat",
+      "name": "Kurbağa şapkası",
+      "price": 42,
+      "slot": "head"
+    },
+    {
+      "id": "monocle",
+      "name": "Tek cam gözlük",
+      "price": 30,
+      "slot": "face"
+    },
+    {
+      "id": "blush",
+      "name": "Pembe allık",
+      "price": 15,
+      "slot": "face"
+    },
+    {
+      "id": "gold_chain",
+      "name": "Altın kolye",
+      "price": 70,
+      "slot": "neck"
+    },
+    {
+      "id": "lei",
+      "name": "Çiçek kolye",
+      "price": 28,
+      "slot": "neck"
+    },
+    {
+      "id": "angel_wings",
+      "name": "Melek kanatları",
+      "price": 75,
+      "slot": "back"
+    },
+    {
+      "id": "cape",
+      "name": "Süper pelerin",
+      "price": 58,
+      "slot": "back"
     }
   ],
   "decor": [

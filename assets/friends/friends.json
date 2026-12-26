@@ -78,5 +78,53 @@
     "frames": 4,
     "fps": 9,
     "loop": true
+  },
+  "walrus_idle": {
+    "file": "walrus_idle.png",
+    "frameW": 32,
+    "frameH": 32,
+    "frames": 2,
+    "fps": 3,
+    "loop": true
+  },
+  "walrus_walk": {
+    "file": "walrus_walk.png",
+    "frameW": 32,
+    "frameH": 32,
+    "frames": 4,
+    "fps": 8,
+    "loop": true
+  },
+  "narwhal_idle": {
+    "file": "narwhal_idle.png",
+    "frameW": 32,
+    "frameH": 32,
+    "frames": 2,
+    "fps": 3,
+    "loop": true
+  },
+  "narwhal_walk": {
+    "file": "narwhal_walk.png",
+    "frameW": 32,
+    "frameH": 32,
+    "frames": 4,
+    "fps": 8,
+    "loop": true
+  },
+  "jellyfish_idle": {
+    "file": "jellyfish_idle.png",
+    "frameW": 32,
+    "frameH": 32,
+    "frames": 2,
+    "fps": 3,
+    "loop": true
+  },
+  "jellyfish_walk": {
+    "file": "jellyfish_walk.png",
+    "frameW": 32,
+    "frameH": 32,
+    "frames": 4,
+    "fps": 7,
+    "loop": true
   }
 }

@@ -1425,6 +1425,9 @@ fn sample_texture(tex: &CpuUiTexture, u: f32, v: f32, filter: TextureFilter) -> 
     }
 }
 
+use seal_core::world::particles::ParticleKind;
+use seal_core::variant_or_classic;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorldSpriteId<'a> {
     Decor(&'a str),
@@ -1507,7 +1510,7 @@ pub fn collect_world_draws<'a>(
         }
     }
 
-    // 2. Ground shadow ellipses (pet + friends)
+    // 2. Ground shadow ellipses (pet + friends + ball)
     let ellipse_full = RectI32::new(
         0,
         0,
@@ -1533,7 +1536,9 @@ pub fn collect_world_draws<'a>(
         });
 
         for friend in &input.friends.list {
-            let frx = (friend.w * 0.3) as f32;
+            let float_lift = friend.species.config().float_y + (-friend.bob).max(0.0);
+            let falpha = (0.18 - float_lift / 420.0).max(0.05) as f32;
+            let frx = (friend.w * 0.3 * (1.0 - float_lift / 280.0).max(0.55)) as f32;
             let fry = 3.0_f32;
             let fcx = friend.center_x() as f32;
             let fcy = (friend.ground_y - 1.0) as f32;
@@ -1543,12 +1548,29 @@ pub fn collect_world_draws<'a>(
                 dst: (fcx - frx, fcy - fry, frx * 2.0, fry * 2.0),
                 flip_x: false,
                 rotation: 0.0,
-                tint_rgba: [SHADOW_R, SHADOW_G, SHADOW_B, 0.18],
+                tint_rgba: [SHADOW_R, SHADOW_G, SHADOW_B, falpha],
+            });
+        }
+
+        if let Some(ball) = input.ball {
+            let blift = (ground_y - (ball.y + ball.h())).max(0.0);
+            let balpha = (0.24 - blift / 900.0).max(0.05) as f32;
+            let brx = (ball.w() * 0.42 * (1.0 - blift / 700.0).max(0.4)) as f32;
+            let bry = (ball.w() * 0.11).max(2.0) as f32;
+            let bcx = ball.center_x() as f32;
+            let bcy = (ground_y - 1.5) as f32;
+            emit(WorldDrawOp::Sprite {
+                sprite: WorldSpriteId::Ellipse,
+                src_rect: ellipse_full,
+                dst: (bcx - brx, bcy - bry, brx * 2.0, bry * 2.0),
+                flip_x: false,
+                rotation: 0.0,
+                tint_rgba: [SHADOW_R, SHADOW_G, SHADOW_B, balpha],
             });
         }
     }
 
-    // 3. Friends sprites
+    // 3. Friends sprites + happy heart emote when excited/petted/greeting
     for friend in &input.friends.list {
         let species = friend.species.as_str();
         let clip = friend.active_clip_name();
@@ -1571,27 +1593,57 @@ pub fn collect_world_draws<'a>(
             rotation: 0.0,
             tint_rgba: [1.0, 1.0, 1.0, 1.0],
         });
-    }
-
-    // 4. Ball & fish toys
-    if let Some(ball) = input.ball {
-        if let Some(sprite) = assets.props.get("ball") {
-            let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
-            emit(WorldDrawOp::Sprite {
-                sprite: WorldSpriteId::Prop("ball"),
-                src_rect: full,
-                dst: (
-                    ball.x.round() as f32,
-                    ball.y.round() as f32,
-                    ball.w() as f32,
-                    ball.h() as f32,
-                ),
-                flip_x: false,
-                rotation: 0.0,
-                tint_rgba: [1.0, 1.0, 1.0, 1.0],
-            });
+        if friend.emote_timer > 0.0 {
+            if let Some(heart) = assets.props.get("heart") {
+                let hfull = RectI32::new(0, 0, heart.width as i32, heart.height as i32);
+                let bob = ((friend.emote_timer * 6.0).sin() * 3.0) as f32;
+                let a = (friend.emote_timer.min(0.5) * 2.0) as f32;
+                let hs = 18.0_f32;
+                emit(WorldDrawOp::Sprite {
+                    sprite: WorldSpriteId::Prop("heart"),
+                    src_rect: hfull,
+                    dst: (
+                        friend.center_x() as f32 - hs * 0.5,
+                        friend.y() as f32 - hs * 0.6 + bob,
+                        hs,
+                        hs,
+                    ),
+                    flip_x: false,
+                    rotation: 0.0,
+                    tint_rgba: [1.0, 1.0, 1.0, a],
+                });
+            }
         }
     }
+
+    // 4. Ball & Fish toys (ball rendered after seal if balanced on nose!)
+    let draw_ball = |emit: &mut dyn FnMut(WorldDrawOp<'a>)| {
+        if let Some(ball) = input.ball {
+            if let Some(sprite) = assets.props.get("ball") {
+                let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
+                let bw = ball.w() as f32;
+                let bh = ball.h() as f32;
+                let sq = ball.squash.clamp(0.0, 0.35) as f32;
+                let dw = bw * (1.0 + sq * 0.8);
+                let dh = bh * (1.0 - sq * 0.65);
+                let dx = ball.x as f32 - (dw - bw) * 0.5;
+                let dy = ball.y as f32 + (bh - dh);
+                emit(WorldDrawOp::Sprite {
+                    sprite: WorldSpriteId::Prop("ball"),
+                    src_rect: full,
+                    dst: (dx, dy, dw, dh),
+                    flip_x: false,
+                    rotation: ball.angle as f32,
+                    tint_rgba: [1.0, 1.0, 1.0, 1.0],
+                });
+            }
+        }
+    };
+    let ball_on_nose = input.ball.is_some_and(|b| b.held_by_pet);
+    if !ball_on_nose {
+        draw_ball(&mut emit);
+    }
+
     if let Some(fish) = input.fish {
         if let Some(sprite) = assets.props.get("fish") {
             let full = RectI32::new(0, 0, sprite.width as i32, sprite.height as i32);
@@ -1611,10 +1663,17 @@ pub fn collect_world_draws<'a>(
         }
     }
 
-    // 5 & 6. Pet clip frame + equipped accessories in slot order
-    let px = input.pet.x.round() as f32;
-    let py = input.pet.y.round() as f32;
+    // 5 & 6. Pet clip frame + equipped accessories in slot order (sharing procedural squash/stretch/tilt!)
+    let fx = input.pet.anim_transform;
+    let base_x = input.pet.x as f32;
+    let base_y = input.pet.y as f32;
     let size = input.pet.box_w() as f32;
+    let foot_ratio = (FEET / 48.0) as f32;
+    let dw = size * fx.scale_x;
+    let dh = size * fx.scale_y;
+    let px = (base_x + (size - dw) * 0.5).round();
+    let py = (base_y + (size - dh) * foot_ratio + fx.offset_y).round();
+    let pet_dst = (px, py, dw, dh);
     let flip_x = input.pet.facing < 0;
     let clip_name = input.pet.anim.clip_name().unwrap_or("idle");
     if let (true, Some(rect)) = (
@@ -1624,9 +1683,9 @@ pub fn collect_world_draws<'a>(
         emit(WorldDrawOp::Sprite {
             sprite: WorldSpriteId::Seal(clip_name),
             src_rect: RectI32::new(rect.x as i32, rect.y as i32, rect.w as i32, rect.h as i32),
-            dst: (px, py, size, size),
+            dst: pet_dst,
             flip_x,
-            rotation: 0.0,
+            rotation: fx.rotation,
             tint_rgba: [1.0, 1.0, 1.0, 1.0],
         });
     }
@@ -1637,11 +1696,92 @@ pub fn collect_world_draws<'a>(
             emit(WorldDrawOp::Sprite {
                 sprite: WorldSpriteId::Accessory(acc_id),
                 src_rect: full,
-                dst: (px, py, size, size),
+                dst: pet_dst,
                 flip_x,
-                rotation: 0.0,
+                rotation: fx.rotation,
                 tint_rgba: [1.0, 1.0, 1.0, 1.0],
             });
+        }
+    }
+
+    if ball_on_nose {
+        draw_ball(&mut emit);
+    }
+
+    // 6b. Particle effects (hearts, stars, bubbles, dust, confetti, sparkles, Zzz)
+    if let Some(particles) = input.particles {
+        for p in &particles.list {
+            let a = p.alpha();
+            if a <= 0.01 {
+                continue;
+            }
+            let sz = p.size as f32;
+            let px = p.x as f32 - sz * 0.5;
+            let py = p.y as f32 - sz * 0.5;
+            match p.kind {
+                ParticleKind::Heart => {
+                    if let Some(sp) = assets.props.get("heart") {
+                        emit(WorldDrawOp::Sprite {
+                            sprite: WorldSpriteId::Prop("heart"),
+                            src_rect: RectI32::new(0, 0, sp.width as i32, sp.height as i32),
+                            dst: (px, py, sz, sz),
+                            flip_x: false,
+                            rotation: 0.0,
+                            tint_rgba: [1.0, 1.0, 1.0, a],
+                        });
+                    }
+                }
+                ParticleKind::Star => {
+                    if let Some(sp) = assets.props.get("star") {
+                        emit(WorldDrawOp::Sprite {
+                            sprite: WorldSpriteId::Prop("star"),
+                            src_rect: RectI32::new(0, 0, sp.width as i32, sp.height as i32),
+                            dst: (px, py, sz, sz),
+                            flip_x: false,
+                            rotation: p.rot as f32,
+                            tint_rgba: [1.0, 1.0, 1.0, a],
+                        });
+                    }
+                }
+                ParticleKind::Bubble => {
+                    if let Some(sp) = assets.props.get("bubble") {
+                        emit(WorldDrawOp::Sprite {
+                            sprite: WorldSpriteId::Prop("bubble"),
+                            src_rect: RectI32::new(0, 0, sp.width as i32, sp.height as i32),
+                            dst: (px, py, sz, sz),
+                            flip_x: false,
+                            rotation: 0.0,
+                            tint_rgba: [1.0, 1.0, 1.0, a * 0.9],
+                        });
+                    }
+                }
+                ParticleKind::Dust | ParticleKind::Confetti | ParticleKind::Sparkle => {
+                    let ua = (a * 255.0).round() as u8;
+                    let pm = |c: u8| ((u16::from(c) * u16::from(ua) + 127) / 255) as u8;
+                    let bgra = [pm(p.color[2]), pm(p.color[1]), pm(p.color[0]), ua];
+                    let h_sz = if p.kind == ParticleKind::Confetti {
+                        sz * 0.65
+                    } else {
+                        sz
+                    };
+                    emit(WorldDrawOp::SolidRect {
+                        dst: (px, py, sz, h_sz),
+                        bgra,
+                    });
+                }
+                ParticleKind::Zzz => {
+                    let ua = (a * 255.0).round() as u8;
+                    let pm = |c: u8| ((u16::from(c) * u16::from(ua) + 127) / 255) as u8;
+                    let bgra = [pm(p.color[2]), pm(p.color[1]), pm(p.color[0]), ua];
+                    // Crisp tiny pixel "Z" glyph
+                    let s = (sz * 0.18).max(1.5);
+                    emit(WorldDrawOp::SolidRect { dst: (px, py, s * 4.0, s), bgra });
+                    emit(WorldDrawOp::SolidRect { dst: (px + s * 2.5, py + s, s, s), bgra });
+                    emit(WorldDrawOp::SolidRect { dst: (px + s * 1.5, py + s * 2.0, s, s), bgra });
+                    emit(WorldDrawOp::SolidRect { dst: (px + s * 0.5, py + s * 3.0, s, s), bgra });
+                    emit(WorldDrawOp::SolidRect { dst: (px, py + s * 4.0, s * 4.0, s), bgra });
+                }
+            }
         }
     }
 
@@ -1731,6 +1871,8 @@ pub struct CpuWorldRenderer {
     pub egui: CpuEguiRasterizer,
     pub dirty: CpuDirtyState,
     assets: Arc<SpriteAssets>,
+    cached_variant_id: String,
+    cached_variant_seal: HashMap<String, LoadedImage>,
 }
 
 impl CpuWorldRenderer {
@@ -1739,6 +1881,8 @@ impl CpuWorldRenderer {
             egui: CpuEguiRasterizer::new(),
             dirty: CpuDirtyState::new(),
             assets,
+            cached_variant_id: "classic".to_owned(),
+            cached_variant_seal: HashMap::new(),
         }
     }
 
@@ -1757,6 +1901,21 @@ impl CpuWorldRenderer {
     pub fn apply_egui_textures(&mut self, delta: &TexturesDelta) {
         self.egui.apply_textures_set(delta);
         self.egui.free_textures(delta);
+    }
+
+    fn ensure_variant_cache(&mut self, variant_id: &str) {
+        let variant = variant_or_classic(variant_id);
+        if self.cached_variant_id == variant.id {
+            return;
+        }
+        self.cached_variant_id = variant.id.to_owned();
+        self.cached_variant_seal.clear();
+        if !variant.is_classic() {
+            for (clip, img) in &self.assets.seal {
+                self.cached_variant_seal
+                    .insert(clip.clone(), crate::sprites::recolor_seal_image(img, variant));
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1793,6 +1952,7 @@ impl CpuWorldRenderer {
         paint_jobs: &[ClippedPrimitive],
         pixels_per_point: f32,
     ) -> Option<RectI32> {
+        self.ensure_variant_cache(&input.pet.variant);
         canvas.begin_frame();
         self.draw_world_canvas(canvas, input);
         if textures_delta.is_some() || !paint_jobs.is_empty() {
@@ -1817,7 +1977,15 @@ impl CpuWorldRenderer {
                 rotation,
                 tint_rgba,
             } => {
-                if let Some(img) = lookup_world_sprite(&self.assets, sprite) {
+                let resolved = match sprite {
+                    WorldSpriteId::Seal(clip) if !self.cached_variant_seal.is_empty() => {
+                        self.cached_variant_seal
+                            .get(clip)
+                            .or_else(|| self.assets.seal.get(clip))
+                    }
+                    other => lookup_world_sprite(&self.assets, other),
+                };
+                if let Some(img) = resolved {
                     let sub =
                         CpuCanvas::new(canvas.width, canvas.height, canvas.bgra, canvas.dirty);
                     blit_sprite(

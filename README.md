@@ -6,10 +6,10 @@ Windows masaüstünde yaşayan, pixel art bir fok. Saf Rust + Win32 `UpdateLayer
 
 ## İndirme
 
-Hazır sürüm: **[Fok 0.3.0](https://github.com/SadSeal5/seal-pet/releases/latest)**
+Hazır sürüm: **[Fok 0.4.0](https://github.com/SadSeal5/seal-pet/releases/latest)**
 
 - `Fok-portable.exe` (~2.4 MB) — kurulum gerektirmez, tüm görseller gömülü
-- `Fok-Setup-0.3.0.exe` — NSIS kurulum sihirbazı (masaüstü + başlangıç menüsü kısayolu)
+- `Fok-Setup-0.4.0.exe` — NSIS kurulum sihirbazı (masaüstü + başlangıç menüsü kısayolu)
 - `fok-notify.exe` — geliştirici modu olay bildirim CLI aracı
 - `SHA256SUMS.txt` — dosya doğrulama özetleri
 

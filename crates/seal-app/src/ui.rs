@@ -17,7 +17,7 @@ use crate::sprites::{LoadedImage, SpriteAssets};
 
 pub const STATS_AUTO_HIDE: Duration = Duration::from_secs(9);
 pub const DEFAULT_TOAST_DURATION: Duration = Duration::from_millis(2600);
-pub const SHOP_WIDTH: f32 = 340.0;
+pub const SHOP_WIDTH: f32 = 620.0;
 pub const DEV_WIDTH: f32 = 340.0;
 pub const SETTINGS_WIDTH: f32 = 240.0;
 pub const STATS_WIDTH: f32 = 210.0;
@@ -50,6 +50,7 @@ pub enum MenuCommand {
     Pet,
     Wash,
     Play,
+    Dance,
     Friend,
     Sleep,
     Shop,
@@ -66,12 +67,14 @@ pub enum MenuCommand {
 pub enum ShopItemKind {
     Accessory,
     Decor,
+    Variant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ShopTab {
     #[default]
     All,
+    Variants,
     Accessories,
     Decor,
 }
@@ -140,11 +143,83 @@ pub struct ToastMessage {
     pub expires_at: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShopSlotFilter {
+    #[default]
+    All,
+    Head,
+    Face,
+    Neck,
+    Back,
+}
+
+impl ShopSlotFilter {
+    pub fn matches(self, slot: Slot) -> bool {
+        match self {
+            Self::All => true,
+            Self::Head => slot == Slot::Head,
+            Self::Face => slot == Slot::Face,
+            Self::Neck => slot == Slot::Neck,
+            Self::Back => slot == Slot::Back,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShopOwnedFilter {
+    #[default]
+    All,
+    Owned,
+    Available,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShopPreviewItem {
+    pub kind: ShopItemKind,
+    pub id: String,
+}
+
+/// Folds Turkish diacritics & case so e.g. "tac", "Taç", "GOZLUK", "gözlük" all match seamlessly.
+pub fn fold_turkish_search(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let mapped = match ch {
+            'İ' | 'I' | 'ı' | 'i' => 'i',
+            'Ş' | 'ş' => 's',
+            'Ğ' | 'ğ' => 'g',
+            'Ü' | 'ü' => 'u',
+            'Ö' | 'ö' => 'o',
+            'Ç' | 'ç' => 'c',
+            other => other.to_ascii_lowercase(),
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+pub fn matches_shop_query(query_folded: &str, name: &str, id: &str, extra: &str) -> bool {
+    if query_folded.is_empty() {
+        return true;
+    }
+    let hay_name = fold_turkish_search(name);
+    let hay_id = fold_turkish_search(id);
+    let hay_extra = fold_turkish_search(extra);
+    hay_name.contains(query_folded)
+        || hay_id.contains(query_folded)
+        || hay_extra.contains(query_folded)
+}
+
 #[derive(Default)]
 pub struct ShopTextureCache {
     loaded: bool,
     accessories: HashMap<String, TextureHandle>,
+    accessory_thumbs: HashMap<String, TextureHandle>,
     decor: HashMap<String, TextureHandle>,
+    variants: HashMap<String, TextureHandle>,
+    heart: Option<TextureHandle>,
+    star: Option<TextureHandle>,
+    preview_pose_key: Option<(String, String)>,
+    preview_pose_tex: Option<TextureHandle>,
 }
 
 fn premul_bgra_to_color_image(img: &LoadedImage) -> ColorImage {
@@ -175,6 +250,14 @@ impl ShopTextureCache {
                 TextureOptions::NEAREST,
             );
             self.accessories.insert(id.clone(), handle);
+
+            let thumb = crate::sprites::crop_square_thumbnail(img, 2);
+            let thumb_handle = ctx.load_texture(
+                format!("shop_acc_thumb_{id}"),
+                premul_bgra_to_color_image(&thumb),
+                TextureOptions::NEAREST,
+            );
+            self.accessory_thumbs.insert(id.clone(), thumb_handle);
         }
         for (id, img) in &assets.decor {
             let color_image = premul_bgra_to_color_image(img);
@@ -185,14 +268,88 @@ impl ShopTextureCache {
             );
             self.decor.insert(id.clone(), handle);
         }
+        if let Some(idle) = assets.seal.get("idle") {
+            for var in seal_core::SEAL_VARIANTS {
+                let preview = crate::sprites::seal_variant_preview(idle, var);
+                let color_image = premul_bgra_to_color_image(&preview);
+                let handle = ctx.load_texture(
+                    format!("shop_var_{}", var.id),
+                    color_image,
+                    TextureOptions::NEAREST,
+                );
+                self.variants.insert(var.id.to_owned(), handle);
+            }
+        }
+        if let Some(heart) = assets.props.get("heart") {
+            self.heart = Some(ctx.load_texture(
+                "shop_prop_heart",
+                premul_bgra_to_color_image(heart),
+                TextureOptions::NEAREST,
+            ));
+        }
+        if let Some(star) = assets.props.get("star") {
+            self.star = Some(ctx.load_texture(
+                "shop_prop_star",
+                premul_bgra_to_color_image(star),
+                TextureOptions::NEAREST,
+            ));
+        }
     }
 
     pub fn accessory(&self, id: &str) -> Option<TextureId> {
         self.accessories.get(id).map(TextureHandle::id)
     }
 
+    pub fn accessory_thumb(&self, id: &str) -> Option<TextureId> {
+        self.accessory_thumbs
+            .get(id)
+            .or_else(|| self.accessories.get(id))
+            .map(TextureHandle::id)
+    }
+
     pub fn decor(&self, id: &str) -> Option<TextureId> {
         self.decor.get(id).map(TextureHandle::id)
+    }
+
+    pub fn variant(&self, id: &str) -> Option<TextureId> {
+        self.variants.get(id).map(TextureHandle::id)
+    }
+
+    pub fn heart(&self) -> Option<TextureId> {
+        self.heart.as_ref().map(TextureHandle::id)
+    }
+
+    pub fn star(&self) -> Option<TextureId> {
+        self.star.as_ref().map(TextureHandle::id)
+    }
+
+    /// Lazily recolors & caches a single 48x48 pose frame for the live preview stage.
+    pub fn ensure_preview_pose(
+        &mut self,
+        ctx: &Context,
+        assets: &SpriteAssets,
+        variant_id: &str,
+        clip_name: &str,
+    ) -> Option<TextureId> {
+        let key = (variant_id.to_owned(), clip_name.to_owned());
+        if self.preview_pose_key.as_ref() == Some(&key) {
+            return self.preview_pose_tex.as_ref().map(TextureHandle::id);
+        }
+        let strip = assets
+            .seal
+            .get(clip_name)
+            .or_else(|| assets.seal.get("idle"))?;
+        let var = seal_core::variant_or_classic(variant_id);
+        let frame = crate::sprites::seal_variant_preview(strip, var);
+        let handle = ctx.load_texture(
+            "shop_preview_pose",
+            premul_bgra_to_color_image(&frame),
+            TextureOptions::NEAREST,
+        );
+        let id = handle.id();
+        self.preview_pose_key = Some(key);
+        self.preview_pose_tex = Some(handle);
+        Some(id)
     }
 }
 
@@ -546,6 +703,11 @@ pub struct UiState {
     pub toast: Option<ToastMessage>,
     pub dev: DevSnapshot,
     pub pending_actions: Vec<UiAction>,
+    pub shop_search: String,
+    pub shop_slot_filter: ShopSlotFilter,
+    pub shop_owned_filter: ShopOwnedFilter,
+    pub shop_preview: Option<ShopPreviewItem>,
+    shop_hover_preview: Option<ShopPreviewItem>,
     panel_rects: Vec<Rect>,
     last_menu_size: Vec2,
     last_stats_size: Vec2,
@@ -565,10 +727,36 @@ impl UiState {
             toast: None,
             dev: DevSnapshot::default(),
             pending_actions: Vec::new(),
+            shop_search: String::new(),
+            shop_slot_filter: ShopSlotFilter::All,
+            shop_owned_filter: ShopOwnedFilter::All,
+            shop_preview: None,
+            shop_hover_preview: None,
             panel_rects: Vec::new(),
             last_menu_size: Vec2::new(MENU_WIDTH, 380.0),
             last_stats_size: Vec2::new(STATS_WIDTH, 165.0),
             shop_textures: ShopTextureCache::default(),
+        }
+    }
+
+    pub fn shop_ui_hash(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.shop_search.hash(h);
+        (self.shop_slot_filter as u8).hash(h);
+        (self.shop_owned_filter as u8).hash(h);
+        if let Some(p) = &self.shop_preview {
+            1u8.hash(h);
+            (p.kind as u8).hash(h);
+            p.id.hash(h);
+        } else {
+            0u8.hash(h);
+        }
+        if let Some(p) = &self.shop_hover_preview {
+            1u8.hash(h);
+            (p.kind as u8).hash(h);
+            p.id.hash(h);
+        } else {
+            0u8.hash(h);
         }
     }
 
@@ -623,8 +811,10 @@ impl UiState {
 
     pub fn show_shop(&mut self, viewport_w: f32, viewport_h: f32) {
         self.active = ActivePanel::Shop { tab: ShopTab::All };
-        let h = (viewport_h * 0.72).clamp(240.0, 520.0);
-        let size = Vec2::new(SHOP_WIDTH, h);
+        self.shop_hover_preview = None;
+        let w = SHOP_WIDTH.min((viewport_w - 24.0).max(320.0));
+        let h = (viewport_h * 0.78).clamp(320.0, 560.0);
+        let size = Vec2::new(w, h);
         let min = Pos2::new(
             ((viewport_w - size.x) * 0.5).max(8.0),
             ((viewport_h - size.y) * 0.5).max(8.0),
@@ -711,7 +901,7 @@ impl UiState {
             }
             ActivePanel::Shop { tab } => {
                 self.shop_textures.ensure_loaded(ctx, assets);
-                self.render_shop_panel(ctx, &assets.shop, pet, decor, tab, viewport);
+                self.render_shop_panel(ctx, assets, pet, decor, tab, viewport);
             }
             ActivePanel::Dev => {
                 self.render_dev_panel(ctx, viewport);
@@ -752,6 +942,7 @@ impl UiState {
                 (MenuCommand::Pet, "♥  Sev"),
                 (MenuCommand::Wash, "🛁  Yıka"),
                 (MenuCommand::Play, "⚽  Oyna"),
+                (MenuCommand::Dance, "♪  Dans et"),
                 (MenuCommand::Friend, "🐧  Arkadaş çağır"),
                 (MenuCommand::Sleep, sleep_label),
             ],
@@ -998,167 +1189,663 @@ impl UiState {
     fn render_shop_panel(
         &mut self,
         ctx: &Context,
-        catalog: &ShopCatalog,
+        assets: &SpriteAssets,
         pet: &Pet,
         decor: &DecorManager,
         active_tab: ShopTab,
         viewport: (f32, f32),
     ) {
-        let max_body_h = ((viewport.1 * 0.72) - 68.0).clamp(160.0, 460.0);
+        let catalog = &assets.shop;
+        let panel_w = SHOP_WIDTH.min((viewport.0 - 24.0).max(360.0));
+        let inner_w = panel_w - 28.0;
+        let max_body_h = ((viewport.1 * 0.78) - 122.0).clamp(190.0, 420.0);
+        let preview_col_w = if inner_w >= 510.0 { 208.0 } else { 156.0 };
+        let grid_col_w = (inner_w - preview_col_w - 14.0).max(160.0);
+
+        let query_folded = fold_turkish_search(self.shop_search.trim());
+        let total_items =
+            seal_core::SEAL_VARIANTS.len() + catalog.accessories.len() + catalog.decor.len();
+        let owned_total = seal_core::SEAL_VARIANTS
+            .iter()
+            .filter(|v| pet.owns_variant(v.id))
+            .count()
+            + catalog
+                .accessories
+                .iter()
+                .filter(|a| pet.owns(&a.id))
+                .count()
+            + catalog.decor.iter().filter(|d| pet.owns(&d.id)).count();
+
+        let owned_filter_match = |owned: bool| match self.shop_owned_filter {
+            ShopOwnedFilter::All => true,
+            ShopOwnedFilter::Owned => owned,
+            ShopOwnedFilter::Available => !owned,
+        };
+
+        struct CardEntry {
+            kind: ShopItemKind,
+            id: String,
+            name: String,
+            sub: String,
+            owned: bool,
+            active: bool,
+            enabled: bool,
+            action_label: String,
+            tex: Option<TextureId>,
+        }
+
+        let mut cards: Vec<CardEntry> = Vec::new();
+        let show_var = matches!(active_tab, ShopTab::All | ShopTab::Variants);
+        let show_acc = matches!(active_tab, ShopTab::All | ShopTab::Accessories);
+        let show_dec = matches!(active_tab, ShopTab::All | ShopTab::Decor);
+
+        if show_var {
+            for var in seal_core::SEAL_VARIANTS {
+                let owned = pet.owns_variant(var.id);
+                if !owned_filter_match(owned) {
+                    continue;
+                }
+                if !matches_shop_query(&query_folded, var.name, var.id, "fok kurk varyasyon renk") {
+                    continue;
+                }
+                let selected = pet.variant == var.id;
+                cards.push(CardEntry {
+                    kind: ShopItemKind::Variant,
+                    id: var.id.to_owned(),
+                    name: var.name.to_owned(),
+                    sub: if selected {
+                        "Seçili kürk".to_owned()
+                    } else if owned {
+                        "Açık · Kürk".to_owned()
+                    } else {
+                        "Özel kürk".to_owned()
+                    },
+                    owned,
+                    active: selected,
+                    enabled: !selected && (owned || pet.coins >= u64::from(var.price)),
+                    action_label: if selected {
+                        "Seçili".to_owned()
+                    } else if owned {
+                        "Seç".to_owned()
+                    } else {
+                        format!("{} 🐟", var.price)
+                    },
+                    tex: self.shop_textures.variant(var.id),
+                });
+            }
+        }
+
+        if show_acc {
+            for item in &catalog.accessories {
+                if active_tab == ShopTab::Accessories && !self.shop_slot_filter.matches(item.slot) {
+                    continue;
+                }
+                let owned = pet.owns(&item.id);
+                if !owned_filter_match(owned) {
+                    continue;
+                }
+                let slot_txt = slot_label(item.slot);
+                if !matches_shop_query(
+                    &query_folded,
+                    &item.name,
+                    &item.id,
+                    &format!("aksesuar {slot_txt} sapka"),
+                ) {
+                    continue;
+                }
+                let equipped = pet.equipped.get(&item.slot).is_some_and(|e| e == &item.id);
+                cards.push(CardEntry {
+                    kind: ShopItemKind::Accessory,
+                    id: item.id.clone(),
+                    name: item.name.clone(),
+                    sub: if equipped {
+                        format!("{slot_txt} · Takılı")
+                    } else if owned {
+                        format!("{slot_txt} · Dolapta")
+                    } else {
+                        slot_txt.to_owned()
+                    },
+                    owned,
+                    active: equipped,
+                    enabled: owned || pet.coins >= u64::from(item.price),
+                    action_label: if owned {
+                        if equipped {
+                            "Çıkar".to_owned()
+                        } else {
+                            "Tak".to_owned()
+                        }
+                    } else {
+                        format!("{} 🐟", item.price)
+                    },
+                    tex: self.shop_textures.accessory(&item.id),
+                });
+            }
+        }
+
+        if show_dec {
+            for item in &catalog.decor {
+                let owned = pet.owns(&item.id);
+                if !owned_filter_match(owned) {
+                    continue;
+                }
+                if !matches_shop_query(&query_folded, &item.name, &item.id, "sus dekor masaustu") {
+                    continue;
+                }
+                let placed = decor.has(&item.id);
+                cards.push(CardEntry {
+                    kind: ShopItemKind::Decor,
+                    id: item.id.clone(),
+                    name: item.name.clone(),
+                    sub: if placed {
+                        "Masaüstünde".to_owned()
+                    } else if owned {
+                        "Dolapta".to_owned()
+                    } else {
+                        "Masaüstü süsü".to_owned()
+                    },
+                    owned,
+                    active: placed,
+                    enabled: owned || pet.coins >= u64::from(item.price),
+                    action_label: if owned {
+                        if placed {
+                            "Kaldır".to_owned()
+                        } else {
+                            "Koy".to_owned()
+                        }
+                    } else {
+                        format!("{} 🐟", item.price)
+                    },
+                    tex: self.shop_textures.decor(&item.id),
+                });
+            }
+        }
+
+        // Resolve which item is currently showcased in the live preview stage.
+        let mut hovered_this_frame: Option<ShopPreviewItem> = None;
+        let preview_target: Option<ShopPreviewItem> = self
+            .shop_hover_preview
+            .clone()
+            .or_else(|| self.shop_preview.clone())
+            .or_else(|| {
+                cards.first().map(|c| ShopPreviewItem {
+                    kind: c.kind,
+                    id: c.id.clone(),
+                })
+            });
+
+        let preview_meta = preview_target.as_ref().and_then(|target| match target.kind {
+            ShopItemKind::Variant => seal_core::find_variant(&target.id).map(|v| {
+                let owned = pet.owns_variant(v.id);
+                let active = pet.variant == v.id;
+                (
+                    ShopItemKind::Variant,
+                    v.id.to_owned(),
+                    v.name.to_owned(),
+                    "Kürk varyasyonu".to_owned(),
+                    v.price,
+                    owned,
+                    active,
+                    !active && (owned || pet.coins >= u64::from(v.price)),
+                    if active {
+                        "Seçili".to_owned()
+                    } else if owned {
+                        "Seç".to_owned()
+                    } else {
+                        format!("Satın al · {} 🐟", v.price)
+                    },
+                    None,
+                )
+            }),
+            ShopItemKind::Accessory => catalog.find_accessory(&target.id).map(|a| {
+                let owned = pet.owns(&a.id);
+                let active = pet.equipped.get(&a.slot).is_some_and(|e| e == &a.id);
+                (
+                    ShopItemKind::Accessory,
+                    a.id.clone(),
+                    a.name.clone(),
+                    format!("Aksesuar · {}", slot_label(a.slot)),
+                    a.price,
+                    owned,
+                    active,
+                    owned || pet.coins >= u64::from(a.price),
+                    if owned {
+                        if active {
+                            "Çıkar".to_owned()
+                        } else {
+                            "Tak".to_owned()
+                        }
+                    } else {
+                        format!("Satın al · {} 🐟", a.price)
+                    },
+                    Some(a.slot),
+                )
+            }),
+            ShopItemKind::Decor => catalog.find_decor(&target.id).map(|d| {
+                let owned = pet.owns(&d.id);
+                let active = decor.has(&d.id);
+                (
+                    ShopItemKind::Decor,
+                    d.id.clone(),
+                    d.name.clone(),
+                    "Masaüstü süsü".to_owned(),
+                    d.price,
+                    owned,
+                    active,
+                    owned || pet.coins >= u64::from(d.price),
+                    if owned {
+                        if active {
+                            "Kaldır".to_owned()
+                        } else {
+                            "Masaüstüne koy".to_owned()
+                        }
+                    } else {
+                        format!("Satın al · {} 🐟", d.price)
+                    },
+                    None,
+                )
+            }),
+        });
+
+        let anim_time = ctx.input(|i| i.time) as f32;
         let mut close_clicked = false;
         let mut next_tab = None;
+        let mut triggered_action: Option<UiAction> = None;
+
+        // Pre-warm the single preview pose texture before drawing.
+        let preview_variant_id = match preview_meta.as_ref().map(|m| (m.0, m.1.as_str())) {
+            Some((ShopItemKind::Variant, id)) => id.to_owned(),
+            _ => pet.variant.clone(),
+        };
+        let preview_clip = match preview_meta.as_ref().map(|m| m.0) {
+            Some(ShopItemKind::Decor) => "wave",
+            Some(ShopItemKind::Variant | ShopItemKind::Accessory) | None => "idle",
+        };
+        let preview_seal_tex = self.shop_textures.ensure_preview_pose(
+            ctx,
+            assets,
+            &preview_variant_id,
+            preview_clip,
+        );
 
         let area_resp = Area::new(Id::new("fok_shop_panel"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .order(Order::Foreground)
             .fade_in(false)
             .show(ctx, |ui| {
-                show_pixel_panel(ui, Margin::symmetric(10.0, 8.0), |ui| {
-                    ui.set_width(SHOP_WIDTH - 24.0);
+                show_pixel_panel(ui, Margin::symmetric(12.0, 10.0), |ui| {
+                    ui.set_width(inner_w);
+
+                    // ── Header Bar ─────────────────────────────────────────────
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("MAĞAZA").color(FG_TITLE).size(12.0));
+                        ui.label(RichText::new("MAĞAZA").color(FG_TITLE).size(13.0));
+                        Frame::none()
+                            .fill(SHADOW_RING)
+                            .stroke(Stroke::new(1.0_f32, TRACK_BORDER))
+                            .inner_margin(Margin::symmetric(5.0, 1.0))
+                            .rounding(Rounding::ZERO)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("{owned_total}/{total_items}"))
+                                        .color(FG_MUTED)
+                                        .size(10.0),
+                                );
+                            });
+
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(
-                                    Button::new(RichText::new("✕").color(FG_MUTED).size(13.0))
+                                    Button::new(RichText::new("✕").color(FG_MUTED).size(14.0))
                                         .frame(false),
                                 )
                                 .clicked()
                             {
                                 close_clicked = true;
                             }
-                            ui.label(
-                                RichText::new(format!("{} 🐟", pet.coins))
-                                    .color(FG_GOLD)
-                                    .size(11.0),
-                            );
+                            Frame::none()
+                                .fill(Color32::from_rgb(0x28, 0x22, 0x16))
+                                .stroke(Stroke::new(1.0_f32, FG_GOLD))
+                                .inner_margin(Margin::symmetric(7.0, 2.0))
+                                .rounding(Rounding::ZERO)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(format!("{} 🐟", pet.coins))
+                                            .color(FG_GOLD)
+                                            .size(11.0),
+                                    );
+                                });
                         });
                     });
 
+                    ui.add_space(6.0);
+
+                    // ── Row 1: Search Bar + Ownership Toggle ───────────────────
                     ui.horizontal(|ui| {
-                        for (tab, label) in [
-                            (ShopTab::All, "Tümü"),
-                            (ShopTab::Accessories, "Aksesuarlar"),
-                            (ShopTab::Decor, "Süsler"),
+                        let search_w = (inner_w - 196.0).clamp(160.0, 380.0);
+                        Frame::none()
+                            .fill(SHADOW_RING)
+                            .stroke(Stroke::new(1.0_f32, BORDER_COLOR))
+                            .inner_margin(Margin::symmetric(7.0, 3.0))
+                            .rounding(Rounding::ZERO)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("⌕").color(FG_TITLE).size(11.5));
+                                    let edit = egui::TextEdit::singleline(&mut self.shop_search)
+                                        .hint_text("Ara: taç, pembe, pelerin, buz...")
+                                        .desired_width(search_w - 38.0)
+                                        .frame(false)
+                                        .font(FontId::new(11.0, FontFamily::Monospace));
+                                    ui.add(edit);
+                                    if !self.shop_search.is_empty()
+                                        && ui
+                                            .add(
+                                                Button::new(
+                                                    RichText::new("✕").color(FG_MUTED).size(10.0),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                    {
+                                        self.shop_search.clear();
+                                    }
+                                });
+                            });
+
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            for (of, label) in [
+                                (ShopOwnedFilter::Available, "Alınabilir"),
+                                (ShopOwnedFilter::Owned, "Sahip"),
+                                (ShopOwnedFilter::All, "Hepsi"),
+                            ] {
+                                let sel = self.shop_owned_filter == of;
+                                let btn = Button::new(
+                                    RichText::new(label)
+                                        .color(if sel { FG_GOLD } else { FG_HINT })
+                                        .size(9.5),
+                                )
+                                .fill(if sel { ROW_HOVER } else { BG_PANEL })
+                                .stroke(Stroke::new(
+                                    1.0_f32,
+                                    if sel { FG_GOLD } else { TRACK_BORDER },
+                                ))
+                                .min_size(Vec2::new(0.0, 22.0));
+                                if ui.add(btn).clicked() {
+                                    self.shop_owned_filter = of;
+                                }
+                            }
+                        });
+                    });
+
+                    // ── Row 2: Category Tabs + Accessory Slot Pills ────────────
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        for (tab, label, count) in [
+                            (ShopTab::All, "Tümü", total_items),
+                            (ShopTab::Variants, "Foklar", seal_core::SEAL_VARIANTS.len()),
+                            (ShopTab::Accessories, "Aksesuar", catalog.accessories.len()),
+                            (ShopTab::Decor, "Süsler", catalog.decor.len()),
                         ] {
                             let selected = active_tab == tab;
                             let stroke_col = if selected { FG_TITLE } else { TRACK_BORDER };
                             let text_col = if selected { FG_TITLE } else { FG_MUTED };
-                            let btn = Button::new(RichText::new(label).color(text_col).size(10.0))
-                                .fill(if selected { ROW_HOVER } else { BG_PANEL })
-                                .stroke(Stroke::new(1.0_f32, stroke_col));
+                            let fill_col = if selected {
+                                Color32::from_rgb(0x24, 0x38, 0x4e)
+                            } else {
+                                BG_PANEL
+                            };
+                            let btn = Button::new(
+                                RichText::new(format!("{label} ({count})"))
+                                    .color(text_col)
+                                    .size(9.5),
+                            )
+                            .fill(fill_col)
+                            .stroke(Stroke::new(1.0_f32, stroke_col))
+                            .min_size(Vec2::new(0.0, 21.0));
                             if ui.add(btn).clicked() {
                                 next_tab = Some(tab);
                             }
                         }
+
+                        if active_tab == ShopTab::Accessories {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                for (sf, label) in [
+                                    (ShopSlotFilter::Back, "Sırt"),
+                                    (ShopSlotFilter::Neck, "Boyun"),
+                                    (ShopSlotFilter::Face, "Yüz"),
+                                    (ShopSlotFilter::Head, "Kafa"),
+                                    (ShopSlotFilter::All, "Tümü"),
+                                ] {
+                                    let sel = self.shop_slot_filter == sf;
+                                    let btn = Button::new(
+                                        RichText::new(label)
+                                            .color(if sel { Color32::WHITE } else { FG_HINT })
+                                            .size(9.5),
+                                    )
+                                    .fill(if sel { BTN_BG } else { BG_PANEL })
+                                    .stroke(Stroke::new(
+                                        1.0_f32,
+                                        if sel { FG_TITLE } else { TRACK_BORDER },
+                                    ))
+                                    .min_size(Vec2::new(0.0, 21.0));
+                                    if ui.add(btn).clicked() {
+                                        self.shop_slot_filter = sf;
+                                    }
+                                }
+                            });
+                        }
                     });
 
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
+                    let (sep_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(sep_rect, Rounding::ZERO, TRACK_BORDER);
+                    ui.add_space(6.0);
 
-                    ScrollArea::vertical()
-                        .id_salt("fok_shop_scroll")
-                        .max_height(max_body_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            let show_acc =
-                                matches!(active_tab, ShopTab::All | ShopTab::Accessories);
-                            let show_dec = matches!(active_tab, ShopTab::All | ShopTab::Decor);
+                    // ── Main Two-Column Split: Preview Stage | Item Grid ───────
+                    ui.horizontal_top(|ui| {
+                        // Left Column: Live Interactive Preview Stage
+                        ui.vertical(|ui| {
+                            ui.set_width(preview_col_w);
+                            let stage_h = (preview_col_w * 0.78).clamp(132.0, 168.0);
+                            render_shop_preview_stage(
+                                ui,
+                                preview_col_w,
+                                stage_h,
+                                &self.shop_textures,
+                                preview_seal_tex,
+                                pet,
+                                preview_meta.as_ref().map(|m| (m.0, m.1.as_str(), m.9)),
+                                anim_time,
+                            );
 
-                            if show_acc {
-                                ui.label(RichText::new("AKSESUARLAR").color(FG_TITLE).size(10.0));
-                                for item in &catalog.accessories {
-                                    let owned = pet.owns(&item.id);
-                                    let equipped =
-                                        pet.equipped.get(&item.slot).is_some_and(|e| e == &item.id);
-                                    let action_label = if owned {
-                                        if equipped {
-                                            "Çıkar".to_owned()
-                                        } else {
-                                            "Tak".to_owned()
-                                        }
-                                    } else {
-                                        format!("{} 🐟", item.price)
-                                    };
-                                    let enabled = owned || pet.coins >= u64::from(item.price);
-                                    let tex = self.shop_textures.accessory(&item.id);
-                                    if render_shop_row(
-                                        ui,
-                                        tex,
-                                        &item.name,
-                                        slot_label(item.slot),
-                                        &action_label,
-                                        owned,
-                                        equipped,
-                                        enabled,
-                                    ) {
-                                        self.pending_actions.push(UiAction::ShopBuyOrEquip {
-                                            kind: ShopItemKind::Accessory,
-                                            id: item.id.clone(),
+                            ui.add_space(6.0);
+                            if let Some((kind, id, name, sub, price, owned, active, enabled, label, _)) =
+                                &preview_meta
+                            {
+                                Frame::none()
+                                    .fill(ROW_HOVER)
+                                    .stroke(Stroke::new(1.0_f32, TRACK_BORDER))
+                                    .inner_margin(Margin::same(8.0))
+                                    .rounding(Rounding::ZERO)
+                                    .show(ui, |ui| {
+                                        ui.set_width(preview_col_w - 18.0);
+                                        ui.label(
+                                            RichText::new(name).color(Color32::WHITE).size(12.0),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(sub).color(FG_HINT).size(9.5));
+                                            if !*owned {
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            RichText::new(format!("{price} 🐟"))
+                                                                .color(FG_GOLD)
+                                                                .size(10.0),
+                                                        );
+                                                    },
+                                                );
+                                            }
                                         });
-                                    }
-                                }
-                            }
 
-                            if show_dec {
-                                if show_acc {
-                                    ui.add_space(6.0);
-                                }
-                                ui.label(RichText::new("SÜSLER").color(FG_TITLE).size(10.0));
-                                for item in &catalog.decor {
-                                    let owned = pet.owns(&item.id);
-                                    let placed = decor.has(&item.id);
-                                    let sub = if placed {
-                                        "Masaüstünde"
-                                    } else if owned {
-                                        "Dolapta"
-                                    } else {
-                                        "Satın alınmadı"
-                                    };
-                                    let action_label = if owned {
-                                        if placed {
-                                            "Kaldır".to_owned()
+                                        let hint = match kind {
+                                            ShopItemKind::Variant => {
+                                                "Fok bu kürkle dans ediyor ✨"
+                                            }
+                                            ShopItemKind::Accessory => {
+                                                "Mevcut kombininle önizleniyor"
+                                            }
+                                            ShopItemKind::Decor => {
+                                                "Masaüstü sahnesi önizlemesi"
+                                            }
+                                        };
+                                        ui.label(RichText::new(hint).color(FG_TITLE).size(9.0));
+                                        ui.add_space(6.0);
+
+                                        let (stroke_c, text_c, fill_c) = if *active {
+                                            (GREEN_ON, GREEN_ON, Color32::from_rgb(0x1f, 0x35, 0x2c))
+                                        } else if *owned {
+                                            (FG_TITLE, Color32::WHITE, BTN_BG)
+                                        } else if *enabled {
+                                            (FG_GOLD, FG_GOLD, Color32::from_rgb(0x31, 0x2a, 0x1b))
                                         } else {
-                                            "Koy".to_owned()
+                                            (TRACK_BORDER, FG_HINT, SHADOW_RING)
+                                        };
+                                        let btn = Button::new(
+                                            RichText::new(label).color(text_c).size(11.0),
+                                        )
+                                        .fill(fill_col_or(fill_c, *enabled))
+                                        .stroke(Stroke::new(2.0_f32, stroke_c))
+                                        .min_size(Vec2::new(ui.available_width(), 26.0));
+                                        if ui.add_enabled(*enabled, btn).clicked() {
+                                            if *kind == ShopItemKind::Decor && *owned {
+                                                triggered_action =
+                                                    Some(UiAction::DecorToggle { id: id.clone() });
+                                            } else {
+                                                triggered_action = Some(UiAction::ShopBuyOrEquip {
+                                                    kind: *kind,
+                                                    id: id.clone(),
+                                                });
+                                            }
                                         }
-                                    } else {
-                                        format!("{} 🐟", item.price)
-                                    };
-                                    let enabled = owned || pet.coins >= u64::from(item.price);
-                                    let tex = self.shop_textures.decor(&item.id);
-                                    if render_shop_row(
-                                        ui,
-                                        tex,
-                                        &item.name,
-                                        sub,
-                                        &action_label,
-                                        owned,
-                                        placed,
-                                        enabled,
-                                    ) {
-                                        if owned {
-                                            self.pending_actions.push(UiAction::DecorToggle {
-                                                id: item.id.clone(),
-                                            });
-                                        } else {
-                                            self.pending_actions.push(UiAction::ShopBuyOrEquip {
-                                                kind: ShopItemKind::Decor,
-                                                id: item.id.clone(),
-                                            });
-                                        }
-                                    }
-                                }
+                                    });
                             }
                         });
+
+                        ui.add_space(8.0);
+
+                        // Right Column: Spacious 2-Column Card Grid
+                        ui.vertical(|ui| {
+                            ui.set_width(grid_col_w);
+                            ScrollArea::vertical()
+                                .id_salt("fok_shop_grid_scroll")
+                                .max_height(max_body_h)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if cards.is_empty() {
+                                        ui.add_space(40.0);
+                                        ui.vertical_centered(|ui| {
+                                            ui.label(
+                                                RichText::new("Aramayla eşleşen ürün yok")
+                                                    .color(FG_MUTED)
+                                                    .size(11.0),
+                                            );
+                                            ui.add_space(6.0);
+                                            if ui
+                                                .add(Button::new(
+                                                    RichText::new("Filtreleri temizle")
+                                                        .color(FG_TITLE)
+                                                        .size(10.0),
+                                                ))
+                                                .clicked()
+                                            {
+                                                self.shop_search.clear();
+                                                self.shop_slot_filter = ShopSlotFilter::All;
+                                                self.shop_owned_filter = ShopOwnedFilter::All;
+                                            }
+                                        });
+                                        return;
+                                    }
+
+                                    let card_gap = 6.0;
+                                    let card_w = ((grid_col_w - card_gap - 12.0) * 0.5).max(118.0);
+
+                                    for pair in cards.chunks(2) {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(card_gap, card_gap);
+                                            for card in pair {
+                                                let is_previewed = preview_meta
+                                                    .as_ref()
+                                                    .is_some_and(|m| m.0 == card.kind && m.1 == card.id);
+                                                let resp = render_shop_card(
+                                                    ui,
+                                                    card_w,
+                                                    card.tex,
+                                                    &card.name,
+                                                    &card.sub,
+                                                    &card.action_label,
+                                                    card.owned,
+                                                    card.active,
+                                                    card.enabled,
+                                                    is_previewed,
+                                                );
+                                                if resp.hovered {
+                                                    hovered_this_frame = Some(ShopPreviewItem {
+                                                        kind: card.kind,
+                                                        id: card.id.clone(),
+                                                    });
+                                                }
+                                                if resp.select_clicked {
+                                                    self.shop_preview = Some(ShopPreviewItem {
+                                                        kind: card.kind,
+                                                        id: card.id.clone(),
+                                                    });
+                                                }
+                                                if resp.action_clicked {
+                                                    self.shop_preview = Some(ShopPreviewItem {
+                                                        kind: card.kind,
+                                                        id: card.id.clone(),
+                                                    });
+                                                    if card.kind == ShopItemKind::Decor && card.owned
+                                                    {
+                                                        triggered_action =
+                                                            Some(UiAction::DecorToggle {
+                                                                id: card.id.clone(),
+                                                            });
+                                                    } else {
+                                                        triggered_action =
+                                                            Some(UiAction::ShopBuyOrEquip {
+                                                                kind: card.kind,
+                                                                id: card.id.clone(),
+                                                            });
+                                                    }
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(card_gap);
+                                    }
+                                });
+                        });
+                    });
                 });
             });
 
+        self.shop_hover_preview = hovered_this_frame;
         self.panel_rects.push(area_resp.response.rect);
 
+        // Request smooth subtle animation while the shop preview stage is visible.
+        ctx.request_repaint_after(Duration::from_millis(80));
+
+        if let Some(action) = triggered_action {
+            self.pending_actions.push(action);
+        }
         if let Some(tab) = next_tab {
             self.active = ActivePanel::Shop { tab };
+            self.shop_slot_filter = ShopSlotFilter::All;
             self.pending_actions.push(UiAction::SelectTab(tab));
         }
         if close_clicked {
+            self.shop_hover_preview = None;
             self.hide_panels();
             self.pending_actions.push(UiAction::Dismiss);
         }
@@ -1369,9 +2056,220 @@ impl UiState {
     }
 }
 
+fn fill_col_or(color: Color32, enabled: bool) -> Color32 {
+    if enabled {
+        color
+    } else {
+        SHADOW_RING
+    }
+}
+
+struct ShopCardResponse {
+    hovered: bool,
+    select_clicked: bool,
+    action_clicked: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn render_shop_row(
+fn render_shop_preview_stage(
     ui: &mut egui::Ui,
+    w: f32,
+    h: f32,
+    textures: &ShopTextureCache,
+    seal_pose_tex: Option<TextureId>,
+    pet: &Pet,
+    preview: Option<(ShopItemKind, &str, Option<Slot>)>,
+    anim_time: f32,
+) {
+    let (stage_rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let painter = ui.painter_at(stage_rect);
+
+    // Night-ice arctic mini-stage backdrop
+    let sky_top = Color32::from_rgb(0x10, 0x19, 0x28);
+    let sky_mid = Color32::from_rgb(0x17, 0x25, 0x3b);
+    let floor_top = Color32::from_rgb(0x28, 0x3d, 0x56);
+    let floor_body = Color32::from_rgb(0x1c, 0x2b, 0x3e);
+
+    painter.rect_filled(stage_rect, Rounding::ZERO, sky_top);
+    let mid_rect = Rect::from_min_max(
+        Pos2::new(stage_rect.left(), stage_rect.top() + h * 0.42),
+        Pos2::new(stage_rect.right(), stage_rect.bottom()),
+    );
+    painter.rect_filled(mid_rect, Rounding::ZERO, sky_mid);
+
+    let floor_y = stage_rect.bottom() - 28.0;
+    let floor_rect = Rect::from_min_max(
+        Pos2::new(stage_rect.left(), floor_y),
+        stage_rect.max,
+    );
+    painter.rect_filled(floor_rect, Rounding::ZERO, floor_body);
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(stage_rect.left(), floor_y), Vec2::new(w, 3.0)),
+        Rounding::ZERO,
+        floor_top,
+    );
+
+    // Crisp outer border frame
+    painter.rect_stroke(
+        stage_rect,
+        Rounding::ZERO,
+        Stroke::new(2.0_f32, BORDER_COLOR),
+    );
+
+    // Gentle drifting arctic snow specks
+    for i in 0..8 {
+        let fi = i as f32;
+        let sx = stage_rect.left() + ((fi * 29.0 + anim_time * (8.0 + fi * 1.5)) % (w - 8.0)) + 4.0;
+        let sy = stage_rect.top() + ((fi * 21.0 + anim_time * (14.0 + (i % 3) as f32 * 5.0)) % (floor_y - stage_rect.top() - 4.0)) + 2.0;
+        let sz = if i % 3 == 0 { 3.0 } else { 2.0 };
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(sx, sy), Vec2::splat(sz)),
+            Rounding::ZERO,
+            Color32::from_rgba_unmultiplied(0xdf, 0xed, 0xf8, 130),
+        );
+    }
+
+    // Subtle preview tag badge
+    painter.text(
+        Pos2::new(stage_rect.left() + 7.0, stage_rect.top() + 8.0),
+        Align2::LEFT_TOP,
+        "ÖNİZLEME",
+        FontId::new(8.5, FontFamily::Monospace),
+        FG_TITLE,
+    );
+
+    let full_uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let is_decor = matches!(preview, Some((ShopItemKind::Decor, _, _)));
+    let decor_id = match preview {
+        Some((ShopItemKind::Decor, id, _)) => Some(id),
+        _ => None,
+    };
+
+    // If previewing bunting, drape it across the top of the mini-stage!
+    if decor_id == Some("bunting") {
+        if let Some(dtex) = textures.decor("bunting") {
+            let tile = 84.0_f32;
+            let mut bx = stage_rect.left() - 6.0;
+            while bx < stage_rect.right() {
+                painter.image(
+                    dtex,
+                    Rect::from_min_size(Pos2::new(bx, stage_rect.top() + 4.0), Vec2::splat(tile)),
+                    full_uv,
+                    Color32::WHITE,
+                );
+                bx += tile - 8.0;
+            }
+        }
+    }
+
+    // Seal placement (nudged left if previewing a grounded decor beside it!)
+    let seal_size = if is_decor && decor_id != Some("bunting") {
+        92.0_f32
+    } else {
+        112.0_f32
+    };
+    let bob = match preview.map(|p| p.0) {
+        Some(ShopItemKind::Variant) => -(anim_time * 7.5).sin().abs() * 6.0,
+        Some(ShopItemKind::Accessory) => -(anim_time * 4.5).sin().abs() * 3.0,
+        Some(ShopItemKind::Decor) => -(anim_time * 3.2).sin().abs() * 2.5,
+        None => -(anim_time * 2.2).sin() * 1.5,
+    };
+    let seal_cx = if is_decor && decor_id != Some("bunting") {
+        stage_rect.center().x - 32.0
+    } else {
+        stage_rect.center().x
+    };
+    let foot_y = floor_y + 10.0;
+    let seal_rect = Rect::from_min_size(
+        Pos2::new(
+            seal_cx - seal_size * 0.5,
+            foot_y - seal_size * (44.0 / 48.0) + bob,
+        ),
+        Vec2::splat(seal_size),
+    );
+
+    // Shadow under seal
+    let sh_w = (seal_size * 0.62 + bob * 1.2).max(32.0);
+    painter.rect_filled(
+        Rect::from_center_size(Pos2::new(seal_cx, floor_y + 8.0), Vec2::new(sh_w, 7.0)),
+        Rounding::same(4.0),
+        Color32::from_rgba_unmultiplied(0x0b, 0x12, 0x20, 110),
+    );
+
+    // Draw grounded decor right beside the seal!
+    if let Some(did) = decor_id.filter(|id| *id != "bunting") {
+        if let Some(dtex) = textures.decor(did) {
+            let dsz = 82.0_f32;
+            let dbob = (anim_time * 2.2).sin() * 1.5;
+            let dcx = stage_rect.center().x + 42.0;
+            painter.rect_filled(
+                Rect::from_center_size(Pos2::new(dcx, floor_y + 8.0), Vec2::new(46.0, 6.0)),
+                Rounding::same(3.0),
+                Color32::from_rgba_unmultiplied(0x0b, 0x12, 0x20, 90),
+            );
+            painter.image(
+                dtex,
+                Rect::from_min_size(Pos2::new(dcx - dsz * 0.5, foot_y - dsz + dbob), Vec2::splat(dsz)),
+                full_uv,
+                Color32::WHITE,
+            );
+        }
+    }
+
+    // Draw the live seal pose
+    if let Some(stex) = seal_pose_tex {
+        painter.image(stex, seal_rect, full_uv, Color32::WHITE);
+    }
+
+    // Draw equipped accessories + previewed accessory replacing its slot
+    let preview_acc = match preview {
+        Some((ShopItemKind::Accessory, id, Some(slot))) => Some((slot, id)),
+        _ => None,
+    };
+    for slot in [Slot::Back, Slot::Neck, Slot::Face, Slot::Head] {
+        let acc_id = match preview_acc {
+            Some((ps, pid)) if ps == slot => Some(pid),
+            _ => pet.equipped.get(&slot).map(String::as_str),
+        };
+        if let Some(id) = acc_id {
+            if let Some(atex) = textures.accessory(id) {
+                painter.image(atex, seal_rect, full_uv, Color32::WHITE);
+            }
+        }
+    }
+
+    // Floating heart/star interaction particles in the stage!
+    if preview.is_some() {
+        let p_t = anim_time * 2.2;
+        if let Some(htex) = textures.heart() {
+            let hy = seal_rect.top() + 6.0 - (p_t.sin().abs() * 10.0);
+            let hx = seal_rect.right() - 18.0 + (p_t * 0.7).cos() * 4.0;
+            painter.image(
+                htex,
+                Rect::from_center_size(Pos2::new(hx, hy), Vec2::splat(16.0)),
+                full_uv,
+                Color32::WHITE,
+            );
+        }
+        if let Some(stex) = textures.star() {
+            let sa = ((anim_time * 4.0).sin() * 0.4 + 0.6).clamp(0.2, 1.0);
+            let sc = Color32::from_rgba_unmultiplied(255, 255, 255, (sa * 255.0) as u8);
+            let sx = seal_rect.left() + 14.0;
+            let sy = seal_rect.top() + 24.0 + (anim_time * 3.0).cos() * 5.0;
+            painter.image(
+                stex,
+                Rect::from_center_size(Pos2::new(sx, sy), Vec2::splat(14.0)),
+                full_uv,
+                sc,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_shop_card(
+    ui: &mut egui::Ui,
+    card_w: f32,
     tex_id: Option<TextureId>,
     name: &str,
     sub: &str,
@@ -1379,49 +2277,104 @@ fn render_shop_row(
     owned: bool,
     active: bool,
     enabled: bool,
-) -> bool {
-    let mut clicked = false;
-    let row_frame = Frame::none()
-        .inner_margin(Margin::symmetric(4.0, 4.0))
-        .rounding(Rounding::ZERO);
-    row_frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            Frame::none()
-                .fill(SHADOW_RING)
-                .stroke(Stroke::new(1.0_f32, TRACK_BORDER))
-                .rounding(Rounding::ZERO)
-                .inner_margin(Margin::same(1.0))
-                .show(ui, |ui| {
-                    if let Some(id) = tex_id {
-                        ui.image((id, Vec2::splat(36.0)));
+    is_previewed: bool,
+) -> ShopCardResponse {
+    let mut action_clicked = false;
+    let border_col = if is_previewed {
+        FG_TITLE
+    } else if active {
+        GREEN_ON
+    } else {
+        TRACK_BORDER
+    };
+    let bg_col = if is_previewed {
+        Color32::from_rgb(0x22, 0x33, 0x48)
+    } else {
+        ROW_HOVER
+    };
+
+    let frame_resp = Frame::none()
+        .fill(bg_col)
+        .stroke(Stroke::new(if is_previewed { 2.0_f32 } else { 1.0_f32 }, border_col))
+        .inner_margin(Margin::same(6.0))
+        .rounding(Rounding::ZERO)
+        .show(ui, |ui| {
+            ui.set_width((card_w - 14.0).max(96.0));
+            ui.horizontal(|ui| {
+                // Thumbnail pedestal
+                let (thumb_rect, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(thumb_rect, Rounding::ZERO, SHADOW_RING);
+                p.rect_stroke(thumb_rect, Rounding::ZERO, Stroke::new(1.0_f32, TRACK_BORDER));
+   Rounding::ZERO, Stroke::new(1.0_f32, TRACK_BORDER));
+                if let Some(id) = tex_id {
+                    p.image(
+                        id,
+                        thumb_rect.shrink(2.0),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                if active {
+                    p.rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(thumb_rect.right() - 10.0, thumb_rect.top()),
+                            Vec2::splat(10.0),
+                        ),
+                        Rounding::ZERO,
+                        GREEN_ON,
+                    );
+                    p.text(
+                        Pos2::new(thumb_rect.right() - 5.0, thumb_rect.top() + 5.0),
+                        Align2::CENTER_CENTER,
+                        "✓",
+                        FontId::new(8.0, FontFamily::Monospace),
+                        SHADOW_RING,
+                    );
+                }
+
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(name)
+                                .color(if is_previewed { Color32::WHITE } else { FG_TEXT })
+                                .size(10.5),
+                        )
+                        .truncate(),
+                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(sub).color(FG_HINT).size(9.0)).truncate(),
+                    );
+                    ui.add_space(2.0);
+                    let (btn_border, btn_text) = if active {
+                        (GREEN_ON, GREEN_ON)
+                    } else if owned {
+                        (BORDER_COLOR, FG_TEXT)
+                    } else if enabled {
+                        (FG_GOLD, FG_GOLD)
                     } else {
-                        ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                        (TRACK_BORDER, FG_HINT)
+                    };
+                    let btn = Button::new(RichText::new(action_label).color(btn_text).size(9.5))
+                        .stroke(Stroke::new(1.0_f32, btn_border))
+                        .fill(if active {
+                            Color32::from_rgb(0x1f, 0x35, 0x2c)
+                        } else {
+                            BTN_BG
+                        })
+                        .min_size(Vec2::new(ui.available_width().max(52.0), 19.0));
+                    if ui.add_enabled(enabled, btn).clicked() {
+                        action_clicked = true;
                     }
                 });
-
-            ui.vertical(|ui| {
-                ui.set_width((ui.available_width() - 72.0).max(80.0));
-                ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
-                ui.label(RichText::new(name).color(FG_TEXT).size(11.0));
-                ui.label(RichText::new(sub).color(FG_HINT).size(9.5));
-            });
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (border_col, text_col) = if active {
-                    (GREEN_ON, GREEN_ON)
-                } else if owned {
-                    (TRACK_BORDER, FG_MUTED)
-                } else {
-                    (BORDER_COLOR, FG_TEXT)
-                };
-                let btn = Button::new(RichText::new(action_label).color(text_col).size(10.0))
-                    .stroke(Stroke::new(2.0_f32, border_col))
-                    .min_size(Vec2::new(62.0, 22.0));
-                if ui.add_enabled(enabled, btn).clicked() {
-                    clicked = true;
-                }
             });
         });
-    });
-    clicked
+
+    let card_resp = frame_resp.response.interact(Sense::click());
+    ShopCardResponse {
+        hovered: card_resp.hovered(),
+        select_clicked: card_resp.clicked() && !action_clicked,
+        action_clicked,
+    }
 }

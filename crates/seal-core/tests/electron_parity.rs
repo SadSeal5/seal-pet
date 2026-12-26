@@ -301,6 +301,7 @@ fn electron_v022_save_bak_fallback_and_bom_recovery() {
             follow: true,
         },
         last_seen: Some(1_765_000_123_000),
+        ..SaveData::default()
     };
     fs::write(
         &bak_file,

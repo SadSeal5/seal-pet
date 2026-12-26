@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::atlas::{Animator, Atlas};
 use crate::shop::Slot;
+use crate::variants::{find_variant, variant_or_classic};
 
 pub const SPRITE: f64 = 48.0;
 pub const FEET: f64 = 44.0;
@@ -14,6 +15,14 @@ pub const WALK_SPEED: f64 = 84.0;
 pub const PET_COOLDOWN: f64 = 2.0;
 pub const WASH_COOLDOWN: f64 = 20.0;
 pub const MAX_OFFLINE_DECAY_SECS: f64 = 3600.0;
+
+fn default_variant() -> String {
+    "classic".to_owned()
+}
+
+fn is_classic_variant(v: &str) -> bool {
+    v.is_empty() || v == "classic"
+}
 
 fn clamp_bounds(v: f64, min: f64, max: f64) -> f64 {
     if max < min {
@@ -38,6 +47,37 @@ pub enum SoundCue {
     Eat,
     Pop,
     Sad,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnimTransform {
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub rotation: f32,
+    pub offset_y: f32,
+}
+
+impl Default for AnimTransform {
+    fn default() -> Self {
+        Self {
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation: 0.0,
+            offset_y: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VisualEvent {
+    Hearts { x: f64, y: f64, count: usize },
+    Stars { x: f64, y: f64, count: usize },
+    Bubbles { x: f64, y: f64, count: usize },
+    Dust { x: f64, y: f64, count: usize },
+    Confetti { x: f64, y: f64, count: usize },
+    Sparkle { x: f64, y: f64, count: usize },
+    Zzz { x: f64, y: f64 },
+    LevelUp { level: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110,6 +150,10 @@ pub struct SaveData {
     pub decor: Vec<DecorPlacement>,
     pub settings: PetSettings,
     pub last_seen: Option<u64>,
+    #[serde(default = "default_variant", skip_serializing_if = "is_classic_variant")]
+    pub variant: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owned_variants: Vec<String>,
 }
 
 impl Default for SaveData {
@@ -126,6 +170,8 @@ impl Default for SaveData {
             decor: Vec::new(),
             settings: PetSettings::default(),
             last_seen: None,
+            variant: default_variant(),
+            owned_variants: Vec::new(),
         }
     }
 }
@@ -147,6 +193,9 @@ pub struct Pet {
     pub on_ground: bool,
     pub target_x: Option<f64>,
     pub chase_ball: bool,
+    pub balancing_ball: bool,
+    pub balance_timer: f64,
+    pub ball_rally: u32,
     pub thrown: bool,
     pub max_y: f64,
 
@@ -163,9 +212,22 @@ pub struct Pet {
     pub equipped: BTreeMap<Slot, String>,
     pub decor: Vec<DecorPlacement>,
 
+    pub variant: String,
+    pub owned_variants: Vec<String>,
+
+    pub fx_time: f64,
+    pub anim_transform: AnimTransform,
+    land_squash: f64,
+    drag_sway: f64,
+    prev_drag_x: f64,
+    zzz_timer: f64,
+    dust_timer: f64,
+    sparkle_timer: f64,
+
     grab_dx: f64,
     grab_dy: f64,
     sounds: Vec<SoundCue>,
+    visual_events: Vec<VisualEvent>,
 }
 
 impl Pet {
@@ -189,6 +251,9 @@ impl Pet {
             on_ground: true,
             target_x: None,
             chase_ball: false,
+            balancing_ball: false,
+            balance_timer: 0.0,
+            ball_rally: 0,
             thrown: false,
             max_y: 0.0,
             pet_cooldown: 0.0,
@@ -201,9 +266,20 @@ impl Pet {
             owned: Vec::new(),
             equipped: BTreeMap::new(),
             decor: Vec::new(),
+            variant: default_variant(),
+            owned_variants: Vec::new(),
+            fx_time: 0.0,
+            anim_transform: AnimTransform::default(),
+            land_squash: 0.0,
+            drag_sway: 0.0,
+            prev_drag_x: 260.0,
+            zzz_timer: 0.0,
+            dust_timer: 0.0,
+            sparkle_timer: 0.0,
             grab_dx: 0.0,
             grab_dy: 0.0,
             sounds: Vec::new(),
+            visual_events: Vec::new(),
         };
         pet.play("idle", false, true);
         pet
@@ -231,6 +307,34 @@ impl Pet {
 
     pub fn drain_sounds(&mut self) -> Vec<SoundCue> {
         std::mem::take(&mut self.sounds)
+    }
+
+    pub fn push_sound(&mut self, cue: SoundCue) {
+        self.sounds.push(cue);
+    }
+
+    pub fn drain_visual_events(&mut self) -> Vec<VisualEvent> {
+        std::mem::take(&mut self.visual_events)
+    }
+
+    pub fn emit_visual(&mut self, ev: VisualEvent) {
+        self.visual_events.push(ev);
+    }
+
+    /// World-space tip of the seal's nose (for ball bouncing and balancing).
+    pub fn nose_pos(&self) -> (f64, f64) {
+        let s = self.scale as f64;
+        let nx = if self.facing >= 0 {
+            self.x + 39.0 * s
+        } else {
+            self.x + 9.0 * s
+        };
+        let ny = self.y + 21.0 * s + f64::from(self.anim_transform.offset_y);
+        (nx, ny)
+    }
+
+    pub fn feet_y(&self) -> f64 {
+        self.y + FEET * self.scale as f64
     }
 
     pub fn play(&mut self, name: &str, once: bool, force: bool) {
@@ -273,8 +377,21 @@ impl Pet {
         let max_x = w - SPRITE * s;
         self.max_y = max_y;
 
+        if dt.is_finite() && dt > 0.0 {
+            self.fx_time += dt;
+            self.land_squash = (self.land_squash - dt * 5.0).max(0.0);
+        }
+
         self.pet_cooldown = (self.pet_cooldown - dt).max(0.0);
         self.wash_cooldown = (self.wash_cooldown - dt).max(0.0);
+
+        if self.balancing_ball {
+            self.balance_timer -= dt;
+            if self.balance_timer <= 0.0 || self.dragging || self.sleeping {
+                self.balancing_ball = false;
+                self.balance_timer = 0.0;
+            }
+        }
 
         if !self.dragging {
             if let Some(tx) = self.target_x {
@@ -296,14 +413,19 @@ impl Pet {
                     self.vx = 0.0;
                     if self.chase_ball {
                         self.chase_ball = false;
-                        self.play("balance_ball", true, false);
+                        self.play("boop", true, false);
                     } else {
                         let base = self.base_clip();
                         self.play(base, false, true);
                     }
                 } else {
                     self.facing = if dx > 0.0 { 1 } else { -1 };
-                    self.x = clamp_bounds(self.x + dx.signum() * WALK_SPEED * dt, 0.0, max_x);
+                    let speed = if self.chase_ball {
+                        WALK_SPEED * 1.45
+                    } else {
+                        WALK_SPEED
+                    };
+                    self.x = clamp_bounds(self.x + dx.signum() * speed * dt, 0.0, max_x);
 
                     if (dx > 0.0 && self.x >= max_x) || (dx < 0.0 && self.x <= 0.0) {
                         self.target_x = None;
@@ -313,6 +435,16 @@ impl Pet {
                         self.play(base, false, true);
                     } else {
                         self.play("slide", false, false);
+                        self.dust_timer -= dt;
+                        if self.dust_timer <= 0.0 {
+                            self.dust_timer = if self.chase_ball { 0.14 } else { 0.28 };
+                            let tail_x = self.center_x() - f64::from(self.facing) * 14.0 * s;
+                            self.visual_events.push(VisualEvent::Dust {
+                                x: tail_x,
+                                y: max_y + FEET * s - 2.0,
+                                count: 1,
+                            });
+                        }
                     }
                 }
             } else {
@@ -327,14 +459,33 @@ impl Pet {
                 if impact > 340.0 {
                     self.vy = -impact * 0.3;
                     self.vx *= 0.7;
+                    self.land_squash = (impact / 700.0).clamp(0.4, 1.0);
                     self.sounds.push(SoundCue::Thud);
+                    self.visual_events.push(VisualEvent::Dust {
+                        x: self.center_x(),
+                        y: max_y + FEET * s - 2.0,
+                        count: 5,
+                    });
                     if self.thrown && impact > 470.0 {
                         self.thrown = false;
                         self.play("dizzy", true, false);
+                        self.visual_events.push(VisualEvent::Stars {
+                            x: self.center_x(),
+                            y: self.y + 10.0 * s,
+                            count: 4,
+                        });
                     } else {
                         self.play("land", true, false);
                     }
                 } else {
+                    if impact > 120.0 {
+                        self.land_squash = (impact / 600.0).clamp(0.15, 0.5);
+                        self.visual_events.push(VisualEvent::Dust {
+                            x: self.center_x(),
+                            y: max_y + FEET * s - 2.0,
+                            count: 2,
+                        });
+                    }
                     self.vy = 0.0;
                     if self.state == "fall" {
                         let base = self.base_clip();
@@ -354,6 +505,12 @@ impl Pet {
                 self.x = max_x.max(0.0);
                 self.vx = -self.vx.abs() * 0.4;
             }
+            self.drag_sway *= 0.04_f64.powf(dt);
+        } else {
+            let drag_dx = self.x - self.prev_drag_x;
+            self.prev_drag_x = self.x;
+            let target_sway = (drag_dx * 0.025).clamp(-0.35, 0.35);
+            self.drag_sway += (target_sway - self.drag_sway) * (dt * 12.0).clamp(0.0, 1.0);
         }
 
         self.on_ground = !self.dragging && self.y >= max_y - 1.0;
@@ -368,10 +525,132 @@ impl Pet {
             self.play("fall", false, true);
         }
 
+        // Ambient particles for sleeping, dancing, dizzy
+        if self.sleeping {
+            self.zzz_timer -= dt;
+            if self.zzz_timer <= 0.0 {
+                self.zzz_timer = 1.15;
+                self.visual_events.push(VisualEvent::Zzz {
+                    x: self.center_x() + f64::from(self.facing) * 14.0 * s,
+                    y: self.y + 8.0 * s,
+                });
+            }
+        } else if self.state == "dance" || self.state == "celebrate" {
+            self.sparkle_timer -= dt;
+            if self.sparkle_timer <= 0.0 {
+                self.sparkle_timer = 0.25;
+                self.visual_events.push(VisualEvent::Sparkle {
+                    x: self.center_x(),
+                    y: self.y + 18.0 * s,
+                    count: 2,
+                });
+            }
+        }
+
         self.tick_needs(dt);
         if self.anim.update(dt) {
             self.on_clip_end();
         }
+        self.update_anim_transform();
+    }
+
+    pub fn update_anim_transform(&mut self) {
+        let t = self.fx_time;
+        let mut sx = 1.0_f32;
+        let mut sy = 1.0_f32;
+        let mut rot = 0.0_f32;
+        let mut oy = 0.0_f32;
+
+        if self.dragging {
+            rot = self.drag_sway as f32 + (t * 6.0).sin() as f32 * 0.06;
+            sy = 1.04;
+            sx = 0.96;
+        } else {
+            match self.state.as_str() {
+                "idle" | "sad" => {
+                    let b = (t * 2.4).sin() as f32;
+                    sy = 1.0 + b * 0.025;
+                    sx = 1.0 - b * 0.02;
+                }
+                "sleep" => {
+                    let b = (t * 1.4).sin() as f32;
+                    sy = 1.0 + b * 0.04;
+                    sx = 1.0 - b * 0.025;
+                }
+                "slide" => {
+                    let speed_mult = if self.chase_ball { 1.35 } else { 1.0 };
+                    let w = (t * 12.0 * speed_mult).sin() as f32;
+                    rot = f32::from(self.facing) * (0.04 + w * 0.04);
+                    oy = -w.abs() * 3.5;
+                    sx = 1.0 + w * 0.03;
+                    sy = 1.0 - w * 0.03;
+                }
+                "jump" => {
+                    sx = 0.92;
+                    sy = 1.10;
+                    rot = f32::from(self.facing) * -0.08;
+                }
+                "fall" => {
+                    let stretch = ((self.vy.abs() / 1200.0).clamp(0.0, 0.14)) as f32;
+                    sx = 1.0 - stretch * 0.6;
+                    sy = 1.0 + stretch;
+                    rot = (self.vx / 2200.0).clamp(-0.22, 0.22) as f32;
+                }
+                "dizzy" => {
+                    rot = (t * 14.0).sin() as f32 * 0.14;
+                    let w = (t * 7.0).cos() as f32;
+                    sx = 1.0 + w * 0.04;
+                    sy = 1.0 - w * 0.04;
+                }
+                "happy" | "hearts" | "clap" => {
+                    let h = (t * 10.0).sin().abs() as f32;
+                    oy = -h * 4.0;
+                    sx = 1.0 + (0.5 - h) * 0.05;
+                    sy = 1.0 - (0.5 - h) * 0.05;
+                }
+                "celebrate" => {
+                    let h = (t * 11.0).sin().abs() as f32;
+                    oy = -h * 8.0;
+                    rot = (t * 8.0).sin() as f32 * 0.08;
+                    sx = 1.0 + (0.5 - h) * 0.08;
+                    sy = 1.0 - (0.5 - h) * 0.08;
+                }
+                "dance" => {
+                    let s = (t * 10.0).sin() as f32;
+                    rot = s * 0.10;
+                    oy = -s.abs() * 5.0;
+                }
+                "eat" => {
+                    let c = (t * 16.0).sin() as f32;
+                    sx = 1.0 + c * 0.05;
+                    sy = 1.0 - c * 0.05;
+                }
+                "boop" => {
+                    sx = 1.05;
+                    sy = 0.96;
+                    rot = f32::from(self.facing) * -0.06;
+                }
+                "balance_ball" => {
+                    let b = (t * 6.0).sin() as f32;
+                    rot = b * 0.04;
+                    sy = 1.0 + b * 0.02;
+                }
+                _ => {}
+            }
+        }
+
+        if self.land_squash > 0.0 {
+            let sq = (self.land_squash * 0.24) as f32;
+            sx += sq;
+            sy = (sy - sq * 0.9).max(0.72);
+        }
+
+        self.anim_transform = AnimTransform {
+            scale_x: sx,
+            scale_y: sy,
+            rotation: rot,
+            offset_y: oy,
+        };
     }
 
     pub fn tick_needs(&mut self, dt: f64) {
@@ -403,6 +682,12 @@ impl Pet {
             self.add_xp(2);
             self.add_coins(1);
         }
+        let s = self.scale as f64;
+        self.visual_events.push(VisualEvent::Hearts {
+            x: self.center_x(),
+            y: self.y + 12.0 * s,
+            count: 3,
+        });
         self.play("hearts", true, false);
         self.sounds.push(SoundCue::Happy);
     }
@@ -416,12 +701,24 @@ impl Pet {
         self.needs.love = (self.needs.love + 1.0).min(100.0);
         self.add_xp(3);
         self.add_coins(2);
+        let (nx, ny) = self.nose_pos();
+        self.visual_events.push(VisualEvent::Sparkle {
+            x: nx,
+            y: ny,
+            count: 4,
+        });
         self.play("eat", true, false);
         self.sounds.push(SoundCue::Eat);
     }
 
     pub fn celebrate(&mut self) {
         self.add_xp(1);
+        let s = self.scale as f64;
+        self.visual_events.push(VisualEvent::Confetti {
+            x: self.center_x(),
+            y: self.y + 12.0 * s,
+            count: 14,
+        });
         self.play("celebrate", true, false);
         self.sounds.push(SoundCue::Happy);
     }
@@ -437,6 +734,12 @@ impl Pet {
         self.needs.clean = 100.0;
         self.needs.happiness = (self.needs.happiness + 3.0).min(100.0);
         self.add_xp(1);
+        let s = self.scale as f64;
+        self.visual_events.push(VisualEvent::Bubbles {
+            x: self.center_x(),
+            y: self.y + 16.0 * s,
+            count: 10,
+        });
         self.play("bubble", true, false);
         self.sounds.push(SoundCue::Pop);
         true
@@ -449,6 +752,8 @@ impl Pet {
         self.sleeping = true;
         self.target_x = None;
         self.chase_ball = false;
+        self.balancing_ball = false;
+        self.balance_timer = 0.0;
         self.vx = 0.0;
         self.play("sleep", false, true);
     }
@@ -462,7 +767,18 @@ impl Pet {
     }
 
     pub fn add_xp(&mut self, n: u64) {
+        let before = self.level();
         self.xp = self.xp.saturating_add(n);
+        let after = self.level();
+        if after > before {
+            let s = self.scale as f64;
+            self.visual_events.push(VisualEvent::Confetti {
+                x: self.center_x(),
+                y: self.y + 10.0 * s,
+                count: 24,
+            });
+            self.visual_events.push(VisualEvent::LevelUp { level: after });
+        }
     }
 
     pub fn add_coins(&mut self, n: i64) {
@@ -480,6 +796,46 @@ impl Pet {
         self.coins -= price;
         self.owned.push(id.to_owned());
         self.sounds.push(SoundCue::Happy);
+        true
+    }
+
+    pub fn owns_variant(&self, id: &str) -> bool {
+        id == "classic" || self.owned_variants.iter().any(|v| v == id)
+    }
+
+    pub fn buy_variant(&mut self, id: &str) -> bool {
+        let Some(var) = find_variant(id) else {
+            return false;
+        };
+        if self.owns_variant(id) || self.coins < u64::from(var.price) {
+            return false;
+        }
+        self.coins -= u64::from(var.price);
+        self.owned_variants.push(id.to_owned());
+        self.variant = id.to_owned();
+        let s = self.scale as f64;
+        self.visual_events.push(VisualEvent::Sparkle {
+            x: self.center_x(),
+            y: self.y + 20.0 * s,
+            count: 10,
+        });
+        self.sounds.push(SoundCue::Happy);
+        true
+    }
+
+    pub fn select_variant(&mut self, id: &str) -> bool {
+        let v = variant_or_classic(id);
+        if !self.owns_variant(v.id) {
+            return false;
+        }
+        self.variant = v.id.to_owned();
+        let s = self.scale as f64;
+        self.visual_events.push(VisualEvent::Sparkle {
+            x: self.center_x(),
+            y: self.y + 20.0 * s,
+            count: 6,
+        });
+        self.sounds.push(SoundCue::Blip);
         true
     }
 
@@ -503,8 +859,12 @@ impl Pet {
         self.dragging = true;
         self.grab_dx = mx - self.x;
         self.grab_dy = my - self.y;
+        self.prev_drag_x = self.x;
+        self.drag_sway = 0.0;
         self.target_x = None;
         self.chase_ball = false;
+        self.balancing_ball = false;
+        self.balance_timer = 0.0;
         self.thrown = false;
         self.vx = 0.0;
         self.vy = 0.0;
@@ -567,6 +927,8 @@ impl Pet {
                 .collect(),
             settings: self.settings.clone(),
             last_seen: Some(now_ms),
+            variant: self.variant.clone(),
+            owned_variants: self.owned_variants.clone(),
         }
     }
 
@@ -611,6 +973,21 @@ impl Pet {
                 self.equipped.insert(*slot, id.clone());
             }
         }
+
+        let mut seen_vars = HashSet::new();
+        self.owned_variants = data
+            .owned_variants
+            .iter()
+            .filter(|id| find_variant(id).is_some() && id.as_str() != "classic")
+            .filter(|id| seen_vars.insert(id.as_str()))
+            .cloned()
+            .collect();
+        let chosen_var = variant_or_classic(&data.variant).id;
+        self.variant = if self.owns_variant(chosen_var) {
+            chosen_var.to_owned()
+        } else {
+            default_variant()
+        };
 
         self.settings = data.settings.clone();
         self.decor = data
@@ -711,6 +1088,24 @@ impl Pet {
                 if let Ok(slot) = serde_json::from_value::<Slot>(Value::String(slot_key.clone())) {
                     self.equipped.insert(slot, id.to_owned());
                 }
+            }
+        }
+
+        if let Some(owned_vars) = obj.get("ownedVariants").and_then(Value::as_array) {
+            let mut seen = HashSet::new();
+            self.owned_variants = owned_vars
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|id| find_variant(id).is_some() && *id != "classic")
+                .filter(|id| seen.insert(*id))
+                .map(str::to_owned)
+                .collect();
+        }
+
+        if let Some(var_id) = obj.get("variant").and_then(Value::as_str) {
+            let chosen = variant_or_classic(var_id).id;
+            if self.owns_variant(chosen) {
+                self.variant = chosen.to_owned();
             }
         }
 

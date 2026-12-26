@@ -223,6 +223,7 @@ fn dirty_rect_clearing_leaves_zero_ghost_trails_when_pet_moves() {
         ball: None,
         fish: None,
         minigame: &minigame,
+        particles: None,
     };
     let d1 = renderer
         .render_world_and_ui(&input1, None, &[], 1.0)
@@ -249,6 +250,7 @@ fn dirty_rect_clearing_leaves_zero_ghost_trails_when_pet_moves() {
         ball: None,
         fish: None,
         minigame: &minigame,
+        particles: None,
     };
     let d2 = renderer
         .render_world_and_ui(&input2, None, &[], 1.0)
@@ -337,6 +339,7 @@ fn cpu_world_renderer_renders_full_scene_with_flipped_accessories_decor_and_mini
         ball: Some(&ball),
         fish: None,
         minigame: &minigame,
+        particles: None,
     };
 
     let dirty = renderer
@@ -566,6 +569,7 @@ fn cpu_world_renderer_save_png_writes_valid_rgba_image() {
         ball: None,
         fish: None,
         minigame: &minigame,
+        particles: None,
     };
     let _ = renderer.render_world_and_ui(&input, None, &[], 1.0);
 
@@ -639,6 +643,7 @@ fn cpu_world_renderer_renders_directly_into_external_slice() {
         ball: None,
         fish: None,
         minigame: &minigame,
+        particles: None,
     };
     let d1 = renderer
         .render_into(w, h, &mut external_bgra, &input1, None, &[], 1.0)
@@ -675,6 +680,7 @@ fn cpu_world_renderer_renders_directly_into_external_slice() {
         ball: None,
         fish: None,
         minigame: &minigame,
+        particles: None,
     };
     let _ = renderer
         .render_into(w, h, &mut external_bgra, &input2, None, &[], 1.0)
@@ -766,6 +772,7 @@ fn bench_cpu_frame() {
             ball: Some(&ball),
             fish: None,
             minigame: &minigame,
+            particles: None,
         };
         let _ = renderer.render_world_and_ui(&input, Some(&out.textures_delta), &jobs, 1.0);
     }
@@ -786,6 +793,7 @@ fn bench_cpu_frame() {
             ball: Some(&ball),
             fish: None,
             minigame: &minigame,
+        particles: None,
         };
         let _ = renderer.render_world_and_ui(&input, Some(&out.textures_delta), &jobs, 1.0);
     }

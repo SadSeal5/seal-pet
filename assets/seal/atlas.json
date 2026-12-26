@@ -182,5 +182,45 @@
     "frames": 8,
     "fps": 12,
     "loop": false
+  },
+  "wave": {
+    "file": "wave.png",
+    "frameW": 48,
+    "frameH": 48,
+    "frames": 4,
+    "fps": 8,
+    "loop": false
+  },
+  "roll": {
+    "file": "roll.png",
+    "frameW": 48,
+    "frameH": 48,
+    "frames": 6,
+    "fps": 12,
+    "loop": false
+  },
+  "boop": {
+    "file": "boop.png",
+    "frameW": 48,
+    "frameH": 48,
+    "frames": 4,
+    "fps": 12,
+    "loop": false
+  },
+  "sneeze": {
+    "file": "sneeze.png",
+    "frameW": 48,
+    "frameH": 48,
+    "frames": 5,
+    "fps": 10,
+    "loop": false
+  },
+  "dance": {
+    "file": "dance.png",
+    "frameW": 48,
+    "frameH": 48,
+    "frames": 6,
+    "fps": 10,
+    "loop": false
   }
 }

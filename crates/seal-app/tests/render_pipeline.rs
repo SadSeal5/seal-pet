@@ -124,6 +124,7 @@ fn collect_world_draws_matches_exact_draw_order_bunting_flip_and_rotation() {
         ball: Some(&ball),
         fish: Some(&fish),
         minigame: &minigame,
+        particles: None,
     };
 
     let mut ops = Vec::new();
@@ -185,7 +186,7 @@ fn collect_world_draws_matches_exact_draw_order_bunting_flip_and_rotation() {
         _ => panic!("expected bunting sprite op"),
     }
 
-    let pet_idx = bunting_tiles + 1 + 2 + 1 + 1 + 1;
+    let pet_idx = bunting_tiles + 1 + 3 + 1 + 1 + 1;
     match &ops[pet_idx] {
         WorldDrawOp::Sprite {
             sprite,

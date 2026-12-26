@@ -85,7 +85,7 @@ try {
         if ($nsisExit -ne 0) {
             throw "makensis failed with exit code $nsisExit"
         }
-        $installerExe = Join-Path $distDir 'Fok-Setup-0.3.0.exe'
+        $installerExe = Join-Path $distDir 'Fok-Setup-0.4.0.exe'
         if (Test-Path $installerExe) {
             $artifacts += $installerExe
         }

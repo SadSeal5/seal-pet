@@ -213,15 +213,39 @@ impl UtilityAi {
                 pet.chase_ball = false;
                 pet.target_x = Some((margin + rng.gen::<f64>() * span).round());
             }
-            AiAction::Yawn => pet.play("yawn", true, false),
-            AiAction::Clap => pet.play("clap", true, false),
-            AiAction::Spin => pet.play("spin", true, false),
+            AiAction::Yawn => {
+                if rng.gen::<f64>() < 0.18 {
+                    pet.play("sneeze", true, false);
+                } else {
+                    pet.play("yawn", true, false);
+                }
+            }
+            AiAction::Clap => {
+                if rng.gen::<f64>() < 0.35 {
+                    pet.play("wave", true, false);
+                } else {
+                    pet.play("clap", true, false);
+                }
+            }
+            AiAction::Spin => {
+                if rng.gen::<f64>() < 0.45 {
+                    pet.play("roll", true, false);
+                } else {
+                    pet.play("spin", true, false);
+                }
+            }
             AiAction::Bubble => pet.play("bubble", true, false),
             AiAction::Balance => {
                 pet.chase_ball = false;
                 pet.play("balance_ball", true, false);
             }
-            AiAction::Happy => pet.play("happy", true, false),
+            AiAction::Happy => {
+                if rng.gen::<f64>() < 0.45 {
+                    pet.play("dance", true, false);
+                } else {
+                    pet.play("happy", true, false);
+                }
+            }
             AiAction::Sad => pet.play("sad", false, false),
             AiAction::Annoyed => pet.play("annoyed", true, false),
             AiAction::Sleep => pet.sleep(),

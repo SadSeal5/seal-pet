@@ -165,7 +165,7 @@ fn fish_expires_at_45s_and_pet_walks_to_eat() {
 fn friends_cap_fsm_and_proximity_happiness() {
     let atlas = FriendsAtlas::load(asset_path("../../assets/friends/friends.json"))
         .expect("load friends.json");
-    assert_eq!(atlas.len(), 10);
+    assert_eq!(atlas.len(), 16);
     for species in FriendSpecies::ALL {
         assert!(atlas.has_species(species));
     }
@@ -173,19 +173,21 @@ fn friends_cap_fsm_and_proximity_happiness() {
     let mut rng = StdRng::seed_from_u64(123);
     let mut mgr = FriendsManager::with_rng(atlas, &mut rng);
     assert_eq!(mgr.max_alive, DEFAULT_MAX_ALIVE);
+    assert_eq!(mgr.max_alive, 3);
     assert_close(mgr.min_delay, DEFAULT_MIN_DELAY);
     assert_close(mgr.max_delay, DEFAULT_MAX_DELAY);
     assert!((INITIAL_DELAY_MIN..=INITIAL_DELAY_MAX).contains(&mgr.timer));
 
     assert!(mgr.spawn(FriendSpecies::Penguin, W, H, &mut rng).is_some());
     assert!(mgr.spawn(FriendSpecies::Otter, W, H, &mut rng).is_some());
+    assert!(mgr.spawn(FriendSpecies::Narwhal, W, H, &mut rng).is_some());
     assert!(mgr.spawn(FriendSpecies::Crab, W, H, &mut rng).is_none());
-    assert_eq!(mgr.list.len(), 2);
+    assert_eq!(mgr.list.len(), 3);
 
-    // Stepping manager never exceeds max_alive = 2.
+    // Stepping manager never exceeds max_alive = 3.
     mgr.timer = 0.0;
     mgr.update_with_rng(0.1, W, H, None, &mut rng);
-    assert!(mgr.list.len() <= 2);
+    assert!(mgr.list.len() <= 3);
 
     // Verify Enter -> Idle -> Play -> Leave -> dead lifecycle.
     let mut pet = make_pet();
@@ -214,11 +216,11 @@ fn friends_cap_fsm_and_proximity_happiness() {
     assert_eq!(f.state, FriendState::Leave);
     for _ in 0..1500 {
         mgr.update_with_rng(1.0 / 60.0, W, H, None, &mut rng);
-        if mgr.list.len() < 2 {
+        if mgr.list.len() < 3 {
             break;
         }
     }
-    assert!(mgr.list.len() < 2, "leaving friend should despawn");
+    assert!(mgr.list.len() < 3, "leaving friend should despawn");
 
     // Verify near_pet(95.0) and proximity happiness gain.
     let fw = mgr
@@ -228,7 +230,9 @@ fn friends_cap_fsm_and_proximity_happiness() {
         .w;
     mgr.list[0].x = pet.center_x() - fw / 2.0 + 40.0;
     assert!(mgr.near_pet(&pet, DEFAULT_NEAR_RADIUS));
-    mgr.list[0].x = pet.center_x() + 150.0;
+    for f in &mut mgr.list {
+        f.x = pet.center_x() + 150.0;
+    }
     assert!(!mgr.near_pet(&pet, DEFAULT_NEAR_RADIUS));
 
     mgr.list[0].x = pet.center_x() - fw / 2.0 + 20.0;
@@ -463,6 +467,207 @@ fn minigame_fish_bubble_combo_popups_and_rewards() {
     assert_eq!(pet.xp, 25);
     assert_close(pet.needs.happiness, 100.0);
     assert_close(pet.needs.love, 100.0);
+}
+
+#[test]
+fn seal_variants_buy_select_palette_and_save_roundtrip() {
+    let mut pet = make_pet();
+    assert_eq!(pet.variant, "classic");
+    assert!(pet.owns_variant("classic"));
+    assert!(!pet.owns_variant("golden"));
+
+    // Classic variant is omitted from JSON to keep Electron v0.2.2 parity.
+    let classic_json = serde_json::to_value(pet.serialize_at(1_000)).expect("serialize classic");
+    assert!(classic_json.get("variant").is_none());
+    assert!(classic_json.get("ownedVariants").is_none());
+
+    // Cannot buy golden (90) with 30 coins.
+    assert!(!pet.buy_variant("golden"));
+    assert_eq!(pet.variant, "classic");
+
+    // Buy snow (25) -> deducts coins, adds owned, selects automatically.
+    assert!(pet.buy_variant("snow"));
+    assert_eq!(pet.coins, 5);
+    assert!(pet.owns_variant("snow"));
+    assert_eq!(pet.variant, "snow");
+
+    // Palette remap leaves unrelated colors alone and maps body/outline cleanly.
+    let snow = seal_core::find_variant("snow").expect("snow variant");
+    assert_eq!(
+        snow.remap_rgb(seal_core::variants::SOURCE_PALETTE.body),
+        snow.palette.body
+    );
+    assert_eq!(snow.remap_rgb([0x12, 0x34, 0x56]), [0x12, 0x34, 0x56]);
+
+    // Save + reload preserves variant & ownedVariants.
+    let saved = pet.serialize_at(2_000);
+    let mut restored = make_pet();
+    restored.apply_at(&saved, 2_000);
+    assert_eq!(restored.variant, "snow");
+    assert!(restored.owns_variant("snow"));
+    assert!(restored.select_variant("classic"));
+    assert_eq!(restored.variant, "classic");
+    assert!(restored.select_variant("snow"));
+    assert_eq!(restored.variant, "snow");
+}
+
+#[test]
+fn ball_play_rotation_kick_juggle_balance_and_friend_pass() {
+    use seal_core::world::{handle_ball_step, BallOutcome};
+
+    let mut rng = StdRng::seed_from_u64(314);
+    let atlas = FriendsAtlas::load(asset_path("../../assets/friends/friends.json"))
+        .expect("load friends.json");
+    let mut friends = FriendsManager::with_rng(atlas, &mut rng);
+    let mut pet = make_pet();
+    pet.x = 200.0;
+    pet.y = GROUND_Y - 44.0 * 3.0;
+    pet.on_ground = true;
+
+    // 1. Ball rolls & rotates proportionally to horizontal velocity.
+    let mut ball_opt = Some(Toy::new(ToyKind::Ball, 260.0, GROUND_Y - 48.0, TOY_SCALE));
+    if let Some(b) = ball_opt.as_mut() {
+        b.vx = 240.0;
+        b.vy = 0.0;
+        b.grounded = true;
+        b.update(0.1, W, GROUND_Y);
+        assert!(b.angle > 0.5, "ball should rotate when rolling: {}", b.angle);
+    }
+
+    // 2. Chase continuously updates target and triggers either kick or balance.
+    pet.chase_ball = true;
+    pet.busy = false;
+    let mut saw_play = false;
+    for _ in 0..300 {
+        if let Some(b) = ball_opt.as_mut() {
+            b.update(1.0 / 60.0, W, GROUND_Y);
+        }
+        pet.update(1.0 / 60.0, W, H);
+        let outcome = handle_ball_step(
+            &mut ball_opt,
+            &mut pet,
+            &mut friends,
+            1.0 / 60.0,
+            W,
+            GROUND_Y,
+            &mut rng,
+        );
+        if matches!(outcome, BallOutcome::Kicked | BallOutcome::Balancing) {
+            saw_play = true;
+            break;
+        }
+    }
+    assert!(saw_play, "seal should kick or balance the real ball");
+
+    // 3. Airborne ball hitting near the seal triggers header/juggle!
+    pet.busy = false;
+    pet.balancing_ball = false;
+    pet.ball_rally = 0;
+    pet.x = 300.0;
+    pet.y = GROUND_Y - 44.0 * 3.0;
+    let (nx, ny) = pet.nose_pos();
+    ball_opt = Some(Toy::new(ToyKind::Ball, nx - 24.0, ny - 24.0, TOY_SCALE));
+    if let Some(b) = ball_opt.as_mut() {
+        b.vy = 180.0;
+        b.grounded = false;
+        b.hit_cooldown = 0.0;
+    }
+    let jug = handle_ball_step(
+        &mut ball_opt,
+        &mut pet,
+        &mut friends,
+        1.0 / 60.0,
+        W,
+        GROUND_Y,
+        &mut rng,
+    );
+    assert_eq!(jug, BallOutcome::Juggled);
+    assert!(ball_opt.as_ref().unwrap().vy < -400.0);
+    assert_eq!(pet.ball_rally, 1);
+
+    // 4. Friend nudges grounded ball back toward the seal!
+    friends.spawn(FriendSpecies::Walrus, W, H, &mut rng);
+    if let Some(f) = friends.list.first_mut() {
+        f.x = 600.0;
+        f.state = FriendState::Idle;
+    }
+    pet.chase_ball = false;
+    ball_opt = Some(Toy::new(ToyKind::Ball, 620.0, GROUND_Y - 48.0, TOY_SCALE));
+    if let Some(b) = ball_opt.as_mut() {
+        b.grounded = true;
+        b.hit_cooldown = 0.0;
+    }
+    let pass = handle_ball_step(
+        &mut ball_opt,
+        &mut pet,
+        &mut friends,
+        1.0 / 60.0,
+        W,
+        GROUND_Y,
+        &mut rng,
+    );
+    assert_eq!(pass, BallOutcome::FriendPassed);
+    assert!(ball_opt.as_ref().unwrap().vx < 0.0);
+}
+
+#[test]
+fn friends_petting_and_greeting_wave() {
+    let mut rng = StdRng::seed_from_u64(55);
+    let atlas = FriendsAtlas::load(asset_path("../../assets/friends/friends.json"))
+        .expect("load friends.json");
+    let mut mgr = FriendsManager::with_rng(atlas, &mut rng);
+    let mut pet = make_pet();
+    pet.x = 300.0;
+    pet.coins = 10;
+    pet.needs.happiness = 60.0;
+
+    assert!(mgr.spawn(FriendSpecies::Jellyfish, W, H, &mut rng).is_some());
+    let f = &mut mgr.list[0];
+    f.x = 420.0;
+    f.state = FriendState::Idle;
+    f.greeted = false;
+
+    // Arrival greeting makes the seal wave and emit hearts!
+    mgr.update_with_rng(0.016, W, H, Some(&mut pet), &mut rng);
+    assert_eq!(pet.state, "wave");
+    assert!(!pet.drain_visual_events().is_empty());
+
+    // Clicking the friend pets them, grants +1 coin and +1 xp!
+    let fx = mgr.list[0].center_x();
+    let fy = mgr.list[0].y() + mgr.list[0].h * 0.5;
+    let petted = mgr.pet_friend(fx, fy, &mut pet);
+    assert_eq!(petted, Some(FriendSpecies::Jellyfish));
+    assert_eq!(pet.coins, 11);
+    assert!(mgr.list[0].emote_timer > 0.0);
+    assert!(pet.needs.happiness > 60.0);
+}
+
+#[test]
+fn procedural_anim_transform_and_particles() {
+    use seal_core::world::particles::MAX_PARTICLES;
+    use seal_core::world::ParticleSystem;
+
+    let mut pet = make_pet();
+    pet.update(0.25, W, H);
+    assert!(
+        (pet.anim_transform.scale_y - 1.0).abs() > 0.001,
+        "idle breathing should subtly animate scale_y"
+    );
+
+    // High-speed landing triggers squash!
+    pet.y = 100.0;
+    pet.vy = 700.0;
+    pet.update(0.7, W, H);
+    assert!(pet.anim_transform.scale_x > 1.02 || !pet.drain_visual_events().is_empty());
+
+    // Particle system enforces max cap and expires old particles.
+    let mut rng = StdRng::seed_from_u64(999);
+    let mut ps = ParticleSystem::new();
+    ps.spawn_confetti(400.0, 300.0, 60, &mut rng);
+    ps.spawn_hearts(400.0, 300.0, 40, &mut rng);
+    assert!(ps.list.len() <= MAX_PARTICLES);
+    ps.update(2.5);
+    assert!(ps.list.is_empty());
 }
 
 #[test]
